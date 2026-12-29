@@ -2,8 +2,10 @@
  * 对 Tauri 命令与插件的类型化封装。UI 层只依赖这里的函数，不直接拼命令名。
  */
 import { invoke } from "@tauri-apps/api/core";
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { load as loadStore, type Store } from "@tauri-apps/plugin-store";
+
+import type { RecentAddress } from "../types";
 
 export interface ProbeResult {
   reachable: boolean;
@@ -33,13 +35,6 @@ export interface TailscaleStatus {
   ips: string[];
   peers: Peer[];
   probe: ProbeResult;
-}
-
-export interface PortProbe {
-  host: string;
-  port: number;
-  open: boolean;
-  latencyMs: number | null;
 }
 
 /** Rust 侧错误序列化后的形状。 */
@@ -85,33 +80,63 @@ export function openTailscaleApp(): Promise<void> {
   return invoke("plugin:tailscale|open_app");
 }
 
-export function probePorts(
-  host: string,
-  ports: number[],
-  timeoutMs: number,
-): Promise<PortProbe[]> {
-  return invoke("probe_ports", { host, ports, timeoutMs });
-}
-
 /** 用系统默认应用打开地址：浏览器、远程桌面、SSH 客户端等。 */
 export function openExternal(url: string): Promise<void> {
   return openUrl(url);
 }
 
-/** HTTP 健康检查，返回状态码；网络层面的失败返回 null。 */
-export async function httpHealth(
-  url: string,
-  connectTimeoutMs: number,
-): Promise<number | null> {
+/* ---- 最近访问持久化（tauri-plugin-store） ---- */
+
+const STORE_FILE = "launcher.json";
+const RECENT_KEY = "recent";
+/** 浏览器预览时的回退存储，与 settings 的 localStorage 键并列。 */
+const BROWSER_RECENT_KEY = "tailscale-intranet.recent.v1";
+
+let storeHandle: Promise<Store> | null = null;
+
+/** 惰性加载应用数据目录下的 `launcher.json` 存储。 */
+function store(): Promise<Store> {
+  storeHandle ??= loadStore(STORE_FILE);
+  return storeHandle;
+}
+
+/** 去掉 Vue 响应式代理，得到可安全序列化给 Rust 的普通对象。 */
+function plainList(list: readonly RecentAddress[]): unknown[] {
+  return JSON.parse(JSON.stringify(list)) as unknown[];
+}
+
+/**
+ * 读取持久化的最近访问；从未保存过时返回 null。
+ * 不在 Tauri 容器内（浏览器预览）时回退到 localStorage；读取失败同样返回 null。
+ */
+export async function loadRecentAddresses(): Promise<unknown | null> {
   try {
-    const res = await tauriFetch(url, {
-      method: "GET",
-      connectTimeout: connectTimeoutMs,
-      // 健康检查不关心响应体
-      body: undefined,
-    });
-    return res.status;
+    if (!isTauri()) {
+      const text = localStorage.getItem(BROWSER_RECENT_KEY);
+      return text ? (JSON.parse(text) as unknown) : null;
+    }
+    const s = await store();
+    return (await s.get<unknown>(RECENT_KEY)) ?? null;
   } catch {
+    storeHandle = null;
     return null;
+  }
+}
+
+/** 持久化最近访问，返回是否成功。 */
+export async function saveRecentAddresses(list: readonly RecentAddress[]): Promise<boolean> {
+  try {
+    const payload = plainList(list);
+    if (!isTauri()) {
+      localStorage.setItem(BROWSER_RECENT_KEY, JSON.stringify(payload));
+      return true;
+    }
+    const s = await store();
+    await s.set(RECENT_KEY, payload);
+    await s.save();
+    return true;
+  } catch {
+    storeHandle = null;
+    return false;
   }
 }

@@ -7,7 +7,7 @@
     "core:default",
     {
       "identifier": "opener:default",
-      "description": "Open intranet systems with their default app; the default set only covers http/https/mailto/tel",
+      "description": "Open intranet addresses with their default app; the default set only covers http/https/mailto/tel",
       "allow": [
         { "url": "rdp://*" },
         { "url": "ssh://*" },
@@ -15,11 +15,7 @@
         { "url": "vnc://*" }
       ]
     },
-    {
-      "identifier": "http:default",
-      "description": "HTTP health checks against systems on the tailnet",
-      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
-    },
-    "tailscale:default"
+    "tailscale:default",
+    "store:default"
   ]
 }

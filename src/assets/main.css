@@ -138,3 +138,26 @@ code {
 .icon-btn:disabled {
   opacity: 0.5;
 }
+
+/* ---- banners ---- */
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+}
+.banner--error {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+.banner--info {
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- 与 icons/source/icon-1024 渐变的中值匹配；全出血前景在启动器视差时可能露出背景 -->
+  <color name="ic_launcher_background">#422D8F</color>
+</resources>

@@ -3,13 +3,9 @@ import { reactive, watch } from "vue";
 export interface AppSettings {
   /** 检测 Tailscale 隧道（quad100 DNS）的超时，毫秒。 */
   probeTimeoutMs: number;
-  /** 探测各系统端口 / HTTP 的超时，毫秒。 */
-  portTimeoutMs: number;
-  /** 前台时的自动刷新间隔，毫秒；0 表示关闭。 */
-  refreshIntervalMs: number;
-  /** 启动或回到前台时，若 Tailscale 未连接则静默连接（仅 Android / 桌面端生效）。 */
+  /** 打开 App 或回到前台时，若 Tailscale 未连接则静默连接（仅 Android / 桌面端生效）。 */
   autoConnect: boolean;
-  /** 静默连接后等待隧道建立的最长时间，毫秒。 */
+  /** 访问内网地址时，静默连接后等待隧道建立的最长时间，毫秒。 */
   connectWaitMs: number;
 }
 
@@ -17,10 +13,8 @@ const STORAGE_KEY = "tailscale-intranet.settings.v1";
 
 const DEFAULTS: AppSettings = {
   probeTimeoutMs: 1500,
-  portTimeoutMs: 1500,
-  refreshIntervalMs: 15000,
   autoConnect: true,
-  connectWaitMs: 10000,
+  connectWaitMs: 15000,
 };
 
 function load(): AppSettings {

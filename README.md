@@ -1,11 +1,10 @@
 # 内网通 · tailscale-intranet
 
-一个 **Tauri 2 + Vue 3 + TypeScript** 的移动 App（Android / iOS，桌面端可直接运行用于预览），
-用来**静默保持 Tailscale 连接**，并以一张列表访问 tailnet 里的多个内网系统：
-自动探测隧道、自动连接、逐个检测系统端口是否可达、一键打开。
+一个 **Tauri 2 + Vue 3 + TypeScript** 的移动 App（Android / iOS，桌面端可直接运行用于预览）：
+**在外网输入一个内网地址，App 自动把 Tailscale 隧道静默拉起来，然后打开它。**
 
-> 当前初始列表来自你 tailnet 里的 5 个节点（NAS、树莓派、两台 Windows、iPhone 17），
-> 访问地址尚未配置，详见 [配置内网系统](#配置内网系统)。
+> 不需要维护设备清单。首页只有一个地址栏和「最近访问」；
+> 内网地址（`100.x`、`*.ts.net`、`192.168.x` 等）会先自动连接 Tailscale 再交给系统浏览器 / 对应客户端打开。
 
 ## 「静默」在各平台的真实含义
 
@@ -14,7 +13,7 @@
 | 平台 | 检测隧道 | 静默连接 / 断开 | 实现方式 |
 | --- | --- | --- | --- |
 | **Android** | ✅ quad100 DNS 探测 | ✅ **可以** | 向 Tailscale 官方 App 发送它为自动化（Tasker）开放的广播 `com.tailscale.ipn.CONNECT_VPN` / `DISCONNECT_VPN`，不离开应用、无弹窗 |
-| **iOS** | ✅ quad100 DNS 探测 | ❌ **系统不允许** | iOS 的 VPN 配置封装在各 App 的 Network Extension 中，第三方 App 无法控制。等价方案是 Tailscale 自带的 **「按需连接 / Connect on Demand」**：访问 tailnet 地址时自动连接。本 App 负责检测并引导 |
+| **iOS** | ✅ quad100 DNS 探测 | ❌ **系统不允许** | iOS 的 VPN 配置封装在各 App 的 Network Extension 中，第三方 App 无法控制。等价方案是 Tailscale 自带的 **「按需连接 / Connect on Demand」**：访问 tailnet 地址时自动连接。本 App 负责检测并提示 |
 | Windows / macOS / Linux | ✅ CLI + 探测 | ✅ `tailscale up` / `down` | 自动查找 `tailscale` CLI，可用 `TAILSCALE_BINARY` 覆盖 |
 
 **Android 一次性准备**：安装 Tailscale 并登录一次（首次需要点一下系统弹窗授予 VPN 权限）。
@@ -33,6 +32,28 @@ Tailscale 在每个节点上都监听 `100.100.100.100:53`（quad100 DNS 解析�
 
 > 注意：`tailscale status --json` 里 `BackendState == "Running"` 只说明本机守护进程在跑，不代表数据面通；
 > 因此桌面端也是「CLI 状态 **且** 探测成功」才判定为已连接。
+
+## 使用方式
+
+1. 打开 App。若 Tailscale 未连接且平台允许静默连接，会在后台先把隧道拉起来（可在右上角关闭「自动连接」）。
+2. 在地址栏输入内网地址，点「访问」：
+   - 没有 `http(s)://` 前缀时按 `http://` 打开，例如 `nas.tailfce66b.ts.net:5001`；
+   - `rdp://`、`ssh://`、`smb://`、`vnc://` 交给系统里对应的客户端 App（`rdp:100.x.x.x` 这种少了 `//` 的写法也会补全）；
+3. 若地址是**内网地址**，App 先确保隧道在线（未连接则静默连接并等待，最多 15 s），再交给系统打开；
+   公网地址直接打开。打开成功的地址会记入「最近访问」，下次一键直达。
+
+内网地址的判定规则（`src/lib/address.ts`）：
+
+| 规则 | 例子 |
+| --- | --- |
+| MagicDNS 名 `*.ts.net`，以及没有点的短主机名 | `nas.tailfce66b.ts.net`、`nas` |
+| Tailscale 的 CGNAT 段 `100.64.0.0/10` | `100.81.168.112` |
+| 常见私网段 `10/8`、`172.16/12`、`192.168/16`（子网路由后面的设备） | `192.168.0.106` |
+| IPv6 ULA `fc00::/7`、链路本地 `fe80::/10` | `fd7a:115c:a1e0::1` |
+| 内网域名后缀 `.local`、`.lan`、`.internal` | `printer.local` |
+
+要访问 **Tailscale 子网路由** 后面的设备（例如树莓派所在的 `192.168.0.x`），需要在 Tailscale App 里
+打开「使用 Tailscale 子网 / Use Tailscale subnets」。
 
 ## 环境要求
 
@@ -69,7 +90,8 @@ pnpm tauri dev
 
 # Android：连上手机或启动模拟器（需 adb 可见）
 pnpm tauri android dev                     # 热重载开发
-pnpm tauri android build --apk             # release APK（四个 ABI）
+pnpm tauri android build --apk --debug     # 调试 APK（四个 ABI）
+pnpm tauri android build --apk             # release APK
 pnpm tauri android build --apk --target aarch64   # 只要 arm64
 pnpm tauri android build --aab             # 上架 Google Play
 
@@ -78,7 +100,6 @@ pnpm tauri ios init
 pnpm tauri ios dev
 
 # 测试
-cargo test --manifest-path src-tauri/Cargo.toml --lib                       # 端口探测
 cargo test --manifest-path plugins/tauri-plugin-tailscale/Cargo.toml --lib  # 插件（DNS 探测、CLI 解析）
 cargo test --manifest-path plugins/tauri-plugin-tailscale/Cargo.toml --lib live_quad100 -- --ignored --nocapture  # 对真实 tailnet 探测一次
 pnpm build  # vue-tsc 类型检查 + vite 构建
@@ -86,87 +107,71 @@ pnpm build  # vue-tsc 类型检查 + vite 构建
 
 产物位置：APK 在 `src-tauri/gen/android/app/build/outputs/apk/`。
 
-## 配置内网系统
-
-列表维护在 [`src/config/systems.json`](src/config/systems.json)，随 App 一起打包：
-
-```json
-{
-  "id": "nas",
-  "name": "NAS",
-  "group": "服务器",
-  "kind": "web",
-  "ip": "100.81.168.112",
-  "host": "nas.tailfce66b.ts.net",
-  "open": "https://nas.tailfce66b.ts.net:5001",
-  "ports": [22, 80, 443, 5000, 5001],
-  "httpCheck": "https://nas.tailfce66b.ts.net:5001",
-  "note": "Linux"
-}
-```
-
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `id` | ✅ | 唯一标识 |
-| `name` / `group` | ✅ | 显示名与分组，按出现顺序展示 |
-| `kind` | ✅ | `web` / `rdp` / `ssh` / `smb` / `vnc` / `other`，只影响标签 |
-| `ip` | ✅ | Tailscale 100.x 地址，用于探测 |
-| `host` | | MagicDNS 名，仅展示 |
-| `open` | | 点击卡片打开的地址。`http(s)://` 用浏览器；`rdp://`、`ssh://`、`smb://`、`vnc://` 会交给系统里对应的客户端 App。**留空时点击只显示详情**（可复制地址、看端口探测结果） |
-| `ports` | | TCP 探测端口，任一有响应即「在线」。不知道开了什么端口时先多列几个，看卡片上的「开放端口」再回填 `open` |
-| `httpCheck` | | 可选 HTTP 健康检查，状态码 < 500 视为健康 |
-| `note` | | 备注 |
-
-要访问 **Tailscale 子网路由** 后面的设备（例如树莓派所在的 `192.168.0.x`），需要在 Tailscale App 里
-打开「使用 Tailscale 子网 / Use Tailscale subnets」，然后像上面一样把局域网 IP 填进 `ip`。
-
 ## 工作原理
 
 ```
 Vue 3 UI (src/)
-  │ invoke
-  ▼
-Tauri commands ──► probe_ports            并行 TCP connect_timeout（src-tauri/src/net.rs）
-  │
-  └─ plugin:tailscale|*  ──► plugins/tauri-plugin-tailscale
+   │ invoke
+   ▼
+   plugin:tailscale|*  ──► plugins/tauri-plugin-tailscale
         status / probe / connect_vpn / disconnect_vpn / is_installed / open_app
           │
           ├─ desktop: tailscale status --json / up / down      (src/desktop.rs)
           ├─ android: Kotlin 广播 CONNECT_VPN / DISCONNECT_VPN  (android/.../TailscalePlugin.kt)
           ├─ ios:     仅检测 + 打开 App（Swift 占位）             (ios/Sources/TailscalePlugin.swift)
           └─ 全平台:  quad100 DNS 往返探测                        (src/probe.rs)
+   plugin:opener|open_url ──► 系统浏览器 / RDP、SSH、SMB、VNC 客户端
+   plugin:store|*        ──► 最近访问（应用数据目录 launcher.json）
 ```
 
-UI 行为（`src/App.vue` + `src/composables/`）：
+访问流程（`src/composables/useLauncher.ts`）：
 
-- 启动 / 回到前台：探测隧道 → 未连接且平台允许且「自动连接」开启 → 静默连接并每秒探测直到成功（最多 10 s）→ 检测所有系统；
-- 前台时每 15 s 自动刷新（可在 `src/config/settings.ts` 调整，用户设置持久化在 `localStorage`）；
-- 隧道断开时不做端口探测（避免每个端口都等超时），卡片显示「未检测」。
+```
+输入 → parseAddress（规范化 + 内网判定）
+     → 内网？→ refresh 状态 → 未连接且可控制 → connect（每秒探测，最多 connectWaitMs）
+     → openExternal(url) → pushRecent(url)
+```
+
+启动 / 回到前台时刷新隧道状态；若未连接、平台允许静默连接且「自动连接」开启，则在后台先连上，
+这样输入地址时通常已经可以直接打开。用户设置持久化在 `localStorage`。
 
 ## 项目结构
 
 ```
 src/                      Vue 3 前端
-  config/systems.json     ← 内网系统列表（改这里）
-  config/settings.ts      超时 / 刷新间隔 / 自动连接
-  composables/            useTailscale（状态与连接）、useSystems（健康检查）
-  components/             StatusBar、SystemCard、SystemSheet
-  lib/tauri.ts            所有 Tauri 调用的类型化封装
+  lib/address.ts          地址规范化与内网判定（纯函数）
+  lib/tauri.ts            所有 Tauri 调用的类型化封装（含最近访问读写）
+  composables/            useTailscale（状态与连接）、useLauncher（访问流程）
+  components/             AddressBar、RecentList、StatusBar
+  config/settings.ts      探测超时 / 自动连接 / 连接等待
+  config/recent.ts        最近访问列表，经 tauri-plugin-store 持久化
 src-tauri/
-  src/lib.rs, net.rs      应用命令：TCP 端口探测
-  capabilities/           权限：opener 自定义 scheme、http 作用域、tailscale:default
-  gen/android/            tauri android init 生成，需提交
+  src/lib.rs              注册插件（应用本身不再有自定义命令）
+  capabilities/           权限：opener 自定义 scheme、tailscale:default、store:default
+  icons/source/           图标源文件（1024²，生成全部平台图标用）
+  gen/android/            tauri android init 生成，需提交；mipmap-anydpi-v26 为自适应图标
 plugins/tauri-plugin-tailscale/
   src/{lib,commands,desktop,mobile,probe,models,error}.rs
-  android/  ios/          原生实现
+  android/  ios/          原生实现（android 清单已声明 <queries> 以便检测 com.tailscale.ipn）
   permissions/            插件权限集
 ```
 
+## 应用图标
+
+源文件在 `src-tauri/icons/source/icon-1024.webp`（靛蓝渐变 + 白色节点网络 + 隧道弧线）。更换时：
+
+```bash
+pnpm tauri icon src-tauri/icons/source/icon-1024.webp
+```
+
+它会重生成 `src-tauri/icons/`、Android `mipmap-*` 与自适应图标 `mipmap-anydpi-v26/`，
+并把 `gen/android/.../values/ic_launcher_background.xml` 重置为白色——记得改成与图标边缘匹配的颜色（当前 `#422D8F`）。
+
 ## 路线图
 
-- [ ] 把各系统的 `open` 地址填上（当前只有端口探测结果）
-- [ ] 在真机上验证 Android 广播在 Android 12+ 后台启动限制下的表现
-- [ ] 应用内编辑系统列表并持久化（`tauri-plugin-store`），支持远程拉取配置
-- [ ] 生成应用图标（`pnpm tauri icon path/to/1024.png`，目前是 Tauri 默认图标）
-- [ ] iOS：在 macOS 上 `tauri ios init` 并验证 Swift 插件
+- [x] 地址栏 + 最近访问 + 内网地址自动连接 Tailscale 后打开
+- [x] 生成应用图标
+- [ ] 在真机上验证 Android 广播在 Android 12+ 后台启动限制下的表现（当前没有 adb 设备）
+- [ ] iOS：在 macOS 上 `tauri ios init` 并验证 Swift 插件（记得在 Info.plist 加 `LSApplicationQueriesSchemes: tailscale`）
 - [ ] 可选：桌面端系统托盘常驻 + 开机自启（`tauri-plugin-autostart`）
+- [ ] 可选：固定几条「常用地址」收藏（名称 + 地址）

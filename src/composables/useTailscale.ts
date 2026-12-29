@@ -19,11 +19,13 @@ export function useTailscale() {
   const error = ref<string | null>(null);
   const checking = ref(false);
   const connecting = ref(false);
-  let inFlight = false;
+  let refreshing = false;
+  /** 正在进行的连接；并发调用 connect() 共享同一次尝试。 */
+  let inFlightConnect: Promise<boolean> | null = null;
 
   async function refresh(): Promise<void> {
-    if (inFlight) return;
-    inFlight = true;
+    if (refreshing) return;
+    refreshing = true;
     checking.value = true;
     try {
       status.value = await getTailscaleStatus(settings.probeTimeoutMs);
@@ -32,7 +34,7 @@ export function useTailscale() {
       error.value = describeError(e);
     } finally {
       checking.value = false;
-      inFlight = false;
+      refreshing = false;
     }
   }
 
@@ -40,25 +42,30 @@ export function useTailscale() {
    * 静默连接：发出连接指令后每秒探测一次，直到隧道可用或超时。
    * 返回是否已连接。iOS 不支持控制 VPN，会直接返回 false 并记录错误。
    */
-  async function connect(): Promise<boolean> {
-    if (connecting.value) return status.value?.connected === true;
-    connecting.value = true;
-    try {
-      await connectVpn();
-      error.value = null;
-      const deadline = Date.now() + settings.connectWaitMs;
-      while (Date.now() < deadline) {
-        await sleep(1000);
-        await refresh();
-        if (status.value?.connected) return true;
+  function connect(): Promise<boolean> {
+    if (inFlightConnect) return inFlightConnect;
+    inFlightConnect = (async () => {
+      if (status.value?.connected) return true;
+      connecting.value = true;
+      try {
+        await connectVpn();
+        error.value = null;
+        const deadline = Date.now() + settings.connectWaitMs;
+        while (Date.now() < deadline) {
+          await sleep(1000);
+          await refresh();
+          if (status.value?.connected) return true;
+        }
+        return false;
+      } catch (e) {
+        error.value = describeError(e);
+        return false;
+      } finally {
+        connecting.value = false;
+        inFlightConnect = null;
       }
-      return false;
-    } catch (e) {
-      error.value = describeError(e);
-      return false;
-    } finally {
-      connecting.value = false;
-    }
+    })();
+    return inFlightConnect;
   }
 
   async function disconnect(): Promise<void> {
@@ -70,7 +77,5 @@ export function useTailscale() {
     }
   }
 
-  const isConnected = () => status.value?.connected === true;
-
-  return { status, error, checking, connecting, refresh, connect, disconnect, isConnected };
+  return { status, error, checking, connecting, refresh, connect, disconnect };
 }
