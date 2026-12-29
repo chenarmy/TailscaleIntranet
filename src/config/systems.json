@@ -1,0 +1,52 @@
+[
+  {
+    "id": "nas",
+    "name": "NAS",
+    "group": "服务器",
+    "kind": "web",
+    "ip": "100.81.168.112",
+    "host": "nas.tailfce66b.ts.net",
+    "ports": [22, 80, 443, 5000, 5001, 8080],
+    "note": "Linux · 请补充 Web 管理地址"
+  },
+  {
+    "id": "raspberrypi",
+    "name": "树莓派",
+    "group": "服务器",
+    "kind": "ssh",
+    "ip": "100.93.224.118",
+    "host": "raspberrypi.tailfce66b.ts.net",
+    "ports": [22, 80, 443, 8080],
+    "note": "Linux · 直连 192.168.0.106"
+  },
+  {
+    "id": "xtzj",
+    "name": "XTZJ-20260417NI",
+    "group": "电脑",
+    "kind": "rdp",
+    "ip": "100.100.203.18",
+    "host": "qunlejiayuan-20260417ni.tailfce66b.ts.net",
+    "ports": [3389, 445, 22, 5985, 80, 443],
+    "note": "Windows"
+  },
+  {
+    "id": "daxuecheng",
+    "name": "DESKTOP-3EF2FLU",
+    "group": "电脑",
+    "kind": "rdp",
+    "ip": "100.104.168.81",
+    "host": "daxuecheng-3ef2flu.tailfce66b.ts.net",
+    "ports": [3389, 445, 22, 5985, 80, 443],
+    "note": "Windows"
+  },
+  {
+    "id": "iphone17",
+    "name": "iPhone 17",
+    "group": "移动设备",
+    "kind": "other",
+    "ip": "100.84.240.35",
+    "host": "iphone17.tailfce66b.ts.net",
+    "ports": [],
+    "note": "iOS · 通常离线"
+  }
+]

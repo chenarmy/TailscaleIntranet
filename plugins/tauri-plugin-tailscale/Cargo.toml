@@ -1,0 +1,25 @@
+[package]
+name = "tauri-plugin-tailscale"
+version = "0.1.0"
+description = "Detect and control the Tailscale client from Tauri: silent connect/disconnect on Android via the official IPN intents, the tailscale CLI on desktop, and a cross-platform tunnel probe."
+authors = ["you"]
+edition = "2024"
+license = "MIT"
+links = "tauri-plugin-tailscale"
+
+[package.metadata.platforms.support]
+windows = { level = "full", notes = "Uses the tailscale CLI" }
+linux = { level = "full", notes = "Uses the tailscale CLI" }
+macos = { level = "full", notes = "Uses the tailscale CLI" }
+android = { level = "full", notes = "Silent connect/disconnect via com.tailscale.ipn.CONNECT_VPN / DISCONNECT_VPN intents" }
+ios = { level = "partial", notes = "Status probe and opening the Tailscale app only; iOS does not let third-party apps control the VPN" }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2" }
+log = "0.4"
+thiserror = "2"

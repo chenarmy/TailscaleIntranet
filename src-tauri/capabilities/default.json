@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for the main window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "opener:default",
+      "description": "Open intranet systems with their default app; the default set only covers http/https/mailto/tel",
+      "allow": [
+        { "url": "rdp://*" },
+        { "url": "ssh://*" },
+        { "url": "smb://*" },
+        { "url": "vnc://*" }
+      ]
+    },
+    {
+      "identifier": "http:default",
+      "description": "HTTP health checks against systems on the tailnet",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    },
+    "tailscale:default"
+  ]
+}
