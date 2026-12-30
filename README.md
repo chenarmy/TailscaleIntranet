@@ -107,6 +107,32 @@ pnpm build  # vue-tsc 类型检查 + vite 构建
 
 产物位置：APK 在 `src-tauri/gen/android/app/build/outputs/apk/`。
 
+## CI 与发布（GitHub Actions）
+
+流程参照 ReadCraft，定义在 [`.github/workflows/ci-build.yml`](.github/workflows/ci-build.yml)：
+
+| 触发 | 做什么 |
+| --- | --- |
+| push / PR 到 main | **verify**（vue-tsc 构建、插件 `cargo test`、应用 `cargo check`）→ 构建 **arm64** 的固定签名 release APK，上传 artifact（保留 30 天） |
+| 推送 `v*` tag | 同上，但构建四个 ABI 的 **universal** APK；额外构建 iOS 未签名 IPA（实验性，失败不阻塞）；发布 GitHub Release |
+| 手动触发 | 可选 universal / arm64 |
+
+**签名**：仓库配置了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`
+四个 secrets 时出固定签名的 release 包；没有时退回 debug 包（文件名带 `-debug`，由 runner 的临时 debug key 签名，
+不能覆盖安装正式包）。签名材料只保存在本机 `~/.tailscale-intranet-signing/`（**务必备份**，丢失后已安装的 App 无法再更新），
+重新生成或写入 secrets 用 `bash tools/release/android-signing.sh --apply`。
+`src-tauri/gen/android/app/build.gradle.kts` 只在 `src-tauri/gen/android/keystore.properties` 存在时才启用签名，本地构建不受影响。
+
+**发版**：
+
+```bash
+# 1. 把 src-tauri/tauri.conf.json 的 version 改成新版本（Android versionCode 由它推导：0.1.0 → 1000）
+# 2. 提交并打 tag
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Release 附件：`TailscaleIntranet-<tag>-android.apk`（universal）、`TailscaleIntranet-<tag>-ios-unsigned.ipa`（若成功）、`SHA256SUMS.txt`。
+
 ## 工作原理
 
 ```

@@ -1,0 +1,299 @@
+name: Tailscale 内网通 CI & Multi-Platform Release (APK + IPA)
+
+# 参照 ReadCraft 的流程：
+#   verify → build-android-apk（配置了签名 secrets 就出正式签名包，否则退回 debug 包）
+#          → build-ios-ipa（仅 tag / 手动触发；未签名 IPA 供自签）→ publish-release（仅 v* tag）。
+# Android 任务每次 push 都跑；为了缩短反馈时间，分支 / PR 只构建 arm64，
+# tag 和手动触发默认构建四个 ABI 的 universal 包。
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      universal:
+        description: '构建四个 ABI 的 universal APK（关闭则只构建 arm64）'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify frontend & Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # pnpm 版本取自 package.json 的 packageManager 字段
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check & build frontend (vue-tsc + vite)
+        run: pnpm build
+
+      - name: Install Linux build dependencies for Rust (tauri 需要 webkit2gtk)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            plugins/tauri-plugin-tailscale -> target
+            src-tauri -> target
+
+      - name: Run plugin tests (DNS 探测、CLI 解析)
+        run: cargo test --manifest-path plugins/tauri-plugin-tailscale/Cargo.toml --lib
+
+      - name: Check app crate (注册插件、权限、配置)
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
+  build-android-apk:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Android NDK (与本地开发环境同一版本)
+        run: |
+          yes | sdkmanager --install "ndk;28.2.13676358" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Decide ABIs
+        id: abis
+        run: |
+          UNIVERSAL="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then UNIVERSAL="true"; fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.universal }}" == "true" ]]; then UNIVERSAL="true"; fi
+          if [ "$UNIVERSAL" = "true" ]; then
+            echo "args=" >> "$GITHUB_OUTPUT"
+            echo "abi=universal" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--target aarch64" >> "$GITHUB_OUTPUT"
+            echo "abi=arm64" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure release signing (fixed keystore if secrets configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Fixed Android release keystore detected; building signed release APK..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 --decode > src-tauri/gen/android/app/release.jks
+            {
+              echo "storeFile=release.jks"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "password=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            } > src-tauri/gen/android/keystore.properties
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+          else
+            # 未签名的 release APK 无法安装，所以退回 debug 包（debug 包由 runner 的临时 debug key 签名，不能覆盖安装正式包）
+            echo "No release keystore secret configured; falling back to debug APK..."
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Installable Android APK
+        run: |
+          if [ "$SIGNED" = "true" ]; then
+            pnpm tauri android build --apk --ci ${{ steps.abis.outputs.args }}
+          else
+            pnpm tauri android build --apk --debug --ci ${{ steps.abis.outputs.args }}
+          fi
+
+      - name: Package Android Artifact
+        run: |
+          mkdir -p release-artifacts
+          # 手动在分支上触发时分支名可能含“/”，统一替换为“-”，避免产物落到不存在的子目录
+          VERSION_TAG="${GITHUB_REF_NAME:-latest}"
+          VERSION_TAG="${VERSION_TAG//\//-}"
+          APK_DIR="src-tauri/gen/android/app/build/outputs/apk"
+          if [ "$SIGNED" = "true" ]; then
+            SRC="$(ls "$APK_DIR"/*/release/app-*-release.apk | head -n1)"
+          else
+            SRC="$(ls "$APK_DIR"/*/debug/app-*-debug.apk | head -n1)"
+          fi
+          SUFFIX="android"
+          if [ "${{ steps.abis.outputs.abi }}" = "arm64" ]; then SUFFIX="android-arm64"; fi
+          if [ "$SIGNED" != "true" ]; then SUFFIX="${SUFFIX}-debug"; fi
+          test -n "$SRC"
+          cp "$SRC" "release-artifacts/TailscaleIntranet-${VERSION_TAG}-${SUFFIX}.apk"
+          (cd release-artifacts && sha256sum *.apk > SHA256SUMS.txt)
+          rm -f src-tauri/gen/android/app/release.jks src-tauri/gen/android/keystore.properties
+          ls -lh release-artifacts/
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TailscaleIntranet-Android-APK
+          path: release-artifacts/*
+          retention-days: 30
+
+  build-ios-ipa:
+    name: Build iOS IPA (Unsigned for Self-Signing, experimental)
+    needs: verify
+    runs-on: macos-15
+    # 仅 tag / 手动触发；iOS 不是本项目的主要目标，失败不阻塞发布
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+
+      - name: Set up Rust stable with iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Xcode project (tauri ios init)
+        run: pnpm tauri ios init
+
+      - name: Allow querying the Tailscale app (LSApplicationQueriesSchemes)
+        run: |
+          PLIST="$(find src-tauri/gen/apple -maxdepth 2 -name Info.plist | head -n1)"
+          test -n "$PLIST"
+          plutil -replace LSApplicationQueriesSchemes -json '["tailscale"]' "$PLIST"
+
+      - name: Build Unsigned IPA
+        run: pnpm tauri ios build --no-sign --ci
+
+      - name: Repackage with ditto
+        # Tauri 用 zip 打 IPA；部分手机端签名工具（如新版全能签）只认 ditto 的归档格式，
+        # 参见 https://github.com/Minireel/HGhub/issues/78
+        run: |
+          VERSION_TAG="${GITHUB_REF_NAME:-latest}"
+          VERSION_TAG="${VERSION_TAG//\//-}"
+          SRC="$(find src-tauri/gen/apple/build -name '*.ipa' | head -n1)"
+          test -n "$SRC"
+          rm -rf release-artifacts
+          mkdir -p release-artifacts/Payload
+          unzip -q "$SRC" -d release-artifacts
+          test -d release-artifacts/Payload/*.app
+          IPA="release-artifacts/TailscaleIntranet-${VERSION_TAG}-ios-unsigned.ipa"
+          ditto -c -k --norsrc --keepParent release-artifacts/Payload "$IPA"
+          rm -rf release-artifacts/Payload
+          unzip -tq "$IPA"
+          ls -lh "$IPA"
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TailscaleIntranet-iOS-IPA
+          path: release-artifacts/*.ipa
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (APK + IPA)
+    needs: [build-android-apk, build-ios-ipa]
+    runs-on: ubuntu-latest
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-android-apk.result == 'success'
+    steps:
+      - name: Download Android APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: TailscaleIntranet-Android-APK
+          path: release-files
+
+      - name: Download iOS IPA Artifact
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: TailscaleIntranet-iOS-IPA
+          path: release-files
+
+      - name: List Release Assets
+        run: ls -lh release-files/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Tailscale 内网通 ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## 安装说明
+            - **Android**：手机需先安装 [Tailscale](https://tailscale.com/download/android) 并登录一次，之后在 App 里输入内网地址会自动静默连接再打开。
+              - `…-android.apk` 为 universal 包；`…-android-arm64.apk` 只支持 64 位 ARM 手机。
+              - 文件名带 `debug` 的是未配置签名 secrets 时的调试包，与正式签名包不能互相覆盖安装。
+              - 完整性校验见 `SHA256SUMS.txt`。
+            - **iOS（实验性）**：IPA 未签名，可用 AltStore / SideStore / Sideloadly 自签。iOS 不允许 App 控制 VPN，请先在 Tailscale 中开启「按需连接」。
+          files: release-files/*

@@ -15,6 +15,12 @@ dist-ssr
 # 本机专用的 Rust target 目录重定向（见 README「环境要求」）
 .cargo/config.toml
 
+# Android 签名材料：只在本机 ~/.tailscale-intranet-signing 与 GitHub secrets 里保存
+*.jks
+*.keystore
+src-tauri/gen/android/keystore.properties
+release-artifacts/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

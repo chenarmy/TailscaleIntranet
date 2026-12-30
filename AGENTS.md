@@ -33,6 +33,9 @@ Android 通过官方广播 Intent 静默连接，iOS 系统不允许第三方控
   会在每次 android dev/build 时重新生成，不要手改。
 - 应用图标源文件在 `src-tauri/icons/source/`；`pnpm tauri icon` 后要把
   `gen/android/app/src/main/res/values/ic_launcher_background.xml` 的颜色改成与图标边缘匹配的值。
+- CI / 发版流程在 `.github/workflows/ci-build.yml`（参照 ReadCraft）。签名靠 GitHub secrets + 临时生成的
+  `src-tauri/gen/android/keystore.properties`，`*.jks` / `*.keystore` 已 gitignore，**任何签名材料都不要提交**。
+  `app/build.gradle.kts` 是手改过的（加了 signingConfigs），不是 CLI 自动生成文件。
 
 ## 已知坑
 
