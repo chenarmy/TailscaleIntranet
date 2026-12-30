@@ -37,6 +37,12 @@ pub(crate) struct BridgeSnapshot {
     #[serde(default)]
     pub node_name: Option<String>,
     #[serde(default)]
+    pub key_expiry: Option<String>,
+    #[serde(default)]
+    pub key_expiry_disabled: bool,
+    #[serde(default)]
+    pub key_expired: bool,
+    #[serde(default)]
     pub ips: Vec<String>,
     #[serde(default)]
     pub peers: Vec<Peer>,
@@ -48,6 +54,7 @@ impl BridgeSnapshot {
     pub(crate) fn into_status(self, platform: &str) -> TailscaleStatus {
         let auth_url = self.auth_url.filter(|s| !s.is_empty());
         let node_name = self.node_name.filter(|s| !s.is_empty());
+        let key_expiry = self.key_expiry.filter(|s| !s.is_empty());
         let error = self.error.filter(|s| !s.is_empty());
         let backend_state = if self.backend_state.is_empty() {
             if self.running {
@@ -74,6 +81,9 @@ impl BridgeSnapshot {
             platform: platform.to_string(),
             mode: "embedded".to_string(),
             node_name,
+            key_expiry,
+            key_expiry_disabled: self.key_expiry_disabled,
+            key_expired: self.key_expired,
             ips: self.ips,
             peers: self.peers,
             probe: ProbeResult::embedded(self.connected),
@@ -439,6 +449,9 @@ mod tests {
             "authUrl": "",
             "proxyPort": 54321,
             "nodeName": "intranet-ios",
+            "keyExpiry": "2027-06-28T00:00:00Z",
+            "keyExpiryDisabled": false,
+            "keyExpired": false,
             "ips": ["100.84.240.99"],
             "peers": [{"name":"raspberrypi","dnsName":"raspberrypi.ts.net.","ips":["100.93.224.118"],"os":"linux","online":true}],
             "error": ""
@@ -452,6 +465,9 @@ mod tests {
         assert_eq!(status.proxy_port, Some(54321));
         assert_eq!(status.auth_url, None);
         assert_eq!(status.node_name.as_deref(), Some("intranet-ios"));
+        assert_eq!(status.key_expiry.as_deref(), Some("2027-06-28T00:00:00Z"));
+        assert_eq!(status.key_expiry_disabled, false);
+        assert_eq!(status.key_expired, false);
         assert_eq!(status.peers.len(), 1);
     }
 }

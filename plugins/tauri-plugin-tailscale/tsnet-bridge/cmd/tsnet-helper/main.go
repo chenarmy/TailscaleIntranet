@@ -83,7 +83,7 @@ func main() {
 	// Exit cleanly when parent closes stdin.
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		_ = core.DefaultManager.Stop()
+		core.DefaultManager.Shutdown()
 		_ = srv.Close()
 		os.Exit(0)
 	}()

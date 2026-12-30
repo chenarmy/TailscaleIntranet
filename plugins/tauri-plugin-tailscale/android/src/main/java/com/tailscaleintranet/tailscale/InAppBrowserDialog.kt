@@ -6,6 +6,8 @@ import android.app.Dialog
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.text.TextUtils
 import android.util.TypedValue
@@ -16,11 +18,13 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -33,6 +37,10 @@ import java.util.concurrent.Executor
  * Full-screen in-app WebView dialog that routes traffic through the embedded
  * Go `tsnet` loopback proxy (`127.0.0.1:<proxyPort>`) while bypassing Tauri's
  * own local UI host (`tauri.localhost` / `*.localhost`).
+ *
+ * Clears HTTP cache (preserving cookies/DOM storage) before initial load and
+ * shows a loading overlay until fresh content commits so users never see stale
+ * cached pages right after Tailscale connects.
  */
 class InAppBrowserDialog(
     private val activity: Activity,
@@ -46,6 +54,12 @@ class InAppBrowserDialog(
     private lateinit var progressBar: ProgressBar
     private lateinit var backBtn: Button
     private lateinit var forwardBtn: Button
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingLabel: TextView
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var didInitialCommit = false
+    private var didRetryInitial = false
+    private var dismissed = false
 
     @SuppressLint("SetJavaScriptEnabled")
     fun open() {
@@ -70,21 +84,28 @@ class InAppBrowserDialog(
             )
         }
 
-        webView = WebView(activity).apply {
+        val container = FrameLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f,
             )
+        }
+
+        webView = WebView(activity).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.setSupportMultipleWindows(true)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
 
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -95,11 +116,19 @@ class InAppBrowserDialog(
                     request: WebResourceRequest,
                 ): Boolean {
                     val scheme = request.url.scheme?.lowercase() ?: return false
-                    // Keep all http/https navigation inside our in-app browser.
                     return scheme != "http" && scheme != "https"
                 }
 
+                override fun onPageCommitVisible(view: WebView, url: String?) {
+                    didInitialCommit = true
+                    hideLoadingOverlay()
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
+                    didInitialCommit = true
+                    hideLoadingOverlay()
+                    // Restore normal caching after initial fresh load so subsequent in-page nav stays fast.
+                    view.settings.cacheMode = WebSettings.LOAD_DEFAULT
                     updateNavButtons()
                     val t = view.title?.trim().orEmpty()
                     if (t.isNotEmpty()) {
@@ -107,6 +136,26 @@ class InAppBrowserDialog(
                     } else if (!url.isNullOrEmpty()) {
                         titleView.text = Uri.parse(url).host ?: url
                     }
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError,
+                ) {
+                    if (!request.isForMainFrame) return
+                    // Retry once when a freshly established Tailscale tunnel is still warming up.
+                    if (!didInitialCommit && !didRetryInitial && !dismissed) {
+                        didRetryInitial = true
+                        loadingLabel.text = "隧道预热中，正在重试…"
+                        mainHandler.postDelayed({
+                            if (!dismissed) {
+                                view.loadUrl(initialUrl, mapOf("Cache-Control" to "no-cache"))
+                            }
+                        }, 600L)
+                        return
+                    }
+                    hideLoadingOverlay()
                 }
 
                 @SuppressLint("WebViewClientOnReceivedSslError")
@@ -145,7 +194,6 @@ class InAppBrowserDialog(
                     isUserGesture: Boolean,
                     resultMsg: Message?,
                 ): Boolean {
-                    // Load target="_blank" inside the same WebView instead of escaping externally.
                     val hit = view.hitTestResult
                     val href = hit.extra
                     if (!href.isNullOrEmpty()) {
@@ -156,9 +204,13 @@ class InAppBrowserDialog(
             }
         }
 
+        loadingOverlay = buildLoadingOverlay()
+        container.addView(webView)
+        container.addView(loadingOverlay)
+
         root.addView(toolbar)
         root.addView(progressBar)
-        root.addView(webView)
+        root.addView(container)
         setContentView(root)
 
         setOnKeyListener { _, keyCode, event ->
@@ -176,6 +228,8 @@ class InAppBrowserDialog(
         }
 
         setOnDismissListener {
+            dismissed = true
+            mainHandler.removeCallbacksAndMessages(null)
             webView.stopLoading()
             webView.destroy()
         }
@@ -184,9 +238,52 @@ class InAppBrowserDialog(
         applyProxyAndLoad()
     }
 
+    private fun buildLoadingOverlay(): LinearLayout {
+        loadingLabel = TextView(activity).apply {
+            text = "正在加载内网页面…"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(12)
+            }
+        }
+        val spinner = ProgressBar(activity).apply {
+            isIndeterminate = true
+        }
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            addView(spinner)
+            addView(loadingLabel)
+        }
+    }
+
+    private fun hideLoadingOverlay() {
+        if (::loadingOverlay.isInitialized && loadingOverlay.visibility != View.GONE) {
+            loadingOverlay.visibility = View.GONE
+        }
+    }
+
     private fun applyProxyAndLoad() {
+        didInitialCommit = false
+        didRetryInitial = false
+        webView.clearCache(true)
+
         val mainExecutor = Executor { r -> activity.runOnUiThread(r) }
-        val load = Runnable { webView.loadUrl(initialUrl) }
+        val load = Runnable {
+            if (!dismissed) {
+                webView.loadUrl(initialUrl, mapOf("Cache-Control" to "no-cache"))
+            }
+        }
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             load.run()
@@ -222,7 +319,11 @@ class InAppBrowserDialog(
 
         backBtn = navButton("‹") { if (webView.canGoBack()) webView.goBack() }
         forwardBtn = navButton("›") { if (webView.canGoForward()) webView.goForward() }
-        val reloadBtn = navButton("↻") { webView.reload() }
+        val reloadBtn = navButton("↻") {
+            webView.clearCache(true)
+            webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            webView.reload()
+        }
         val closeBtn = navButton("✕") { dismiss() }
 
         titleView = TextView(activity).apply {

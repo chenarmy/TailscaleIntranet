@@ -35,35 +35,41 @@ type PeerInfo struct {
 
 // StatusSnapshot is the JSON payload returned across FFI / localhost HTTP.
 type StatusSnapshot struct {
-	Connected    bool       `json:"connected"`
-	Running      bool       `json:"running"`
-	NeedsLogin   bool       `json:"needsLogin"`
-	BackendState string     `json:"backendState"`
-	AuthURL      string     `json:"authUrl,omitempty"`
-	ProxyPort    int        `json:"proxyPort"`
-	NodeName     string     `json:"nodeName,omitempty"`
-	IPs          []string   `json:"ips"`
-	Peers        []PeerInfo `json:"peers"`
-	Error        string     `json:"error,omitempty"`
+	Connected         bool       `json:"connected"`
+	Running           bool       `json:"running"`
+	NeedsLogin        bool       `json:"needsLogin"`
+	BackendState      string     `json:"backendState"`
+	AuthURL           string     `json:"authUrl,omitempty"`
+	ProxyPort         int        `json:"proxyPort"`
+	NodeName          string     `json:"nodeName,omitempty"`
+	KeyExpiry         string     `json:"keyExpiry,omitempty"`
+	KeyExpiryDisabled bool       `json:"keyExpiryDisabled,omitempty"`
+	KeyExpired        bool       `json:"keyExpired,omitempty"`
+	IPs               []string   `json:"ips"`
+	Peers             []PeerInfo `json:"peers"`
+	Error             string     `json:"error,omitempty"`
 }
 
-// Manager owns the singleton embedded tsnet.Server and its local loopback proxy.
+// Manager owns the singleton embedded tsnet.Server and its persistent loopback proxy.
 type Manager struct {
-	mu           sync.Mutex
-	srv          *tsnet.Server
-	lc           *local.Client
-	proxy        *ProxyServer
-	cancelWatch  context.CancelFunc
-	stateDir     string
-	hostname     string
-	backendState string
-	authURL      string
-	nodeName     string
-	ips          []string
-	peers        []PeerInfo
-	lastErr      string
-	loginStarted bool
-	notifyCh     chan struct{}
+	mu                sync.Mutex
+	srv               *tsnet.Server
+	lc                *local.Client
+	proxy             *ProxyServer
+	cancelWatch       context.CancelFunc
+	stateDir          string
+	hostname          string
+	backendState      string
+	authURL           string
+	nodeName          string
+	keyExpiry         string
+	keyExpiryDisabled bool
+	keyExpired        bool
+	ips               []string
+	peers             []PeerInfo
+	lastErr           string
+	loginStarted      bool
+	notifyCh          chan struct{}
 }
 
 // DefaultManager is the process-wide embedded Tailscale manager.
@@ -85,7 +91,33 @@ func (m *Manager) signalLocked() {
 	}
 }
 
-// Start brings up the embedded tsnet server and local loopback proxy.
+// ensureProxyLocked keeps a single loopback proxy port alive across disconnect/reconnect
+// cycles so WKWebView/WebView proxy pools never point at a closed ephemeral port.
+func (m *Manager) ensureProxyLocked() error {
+	if m.proxy != nil {
+		return nil
+	}
+	proxy, err := NewProxyServer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return m.dialViaTsnet(ctx, network, addr)
+	})
+	if err != nil {
+		return err
+	}
+	m.proxy = proxy
+	return nil
+}
+
+func (m *Manager) dialViaTsnet(ctx context.Context, network, addr string) (net.Conn, error) {
+	m.mu.Lock()
+	srv := m.srv
+	m.mu.Unlock()
+	if srv == nil {
+		return nil, errors.New("embedded Tailscale is not running")
+	}
+	return srv.Dial(ctx, network, addr)
+}
+
+// Start brings up the embedded tsnet server and ensures the stable loopback proxy is running.
 func (m *Manager) Start(req StartRequest) StatusSnapshot {
 	m.mu.Lock()
 
@@ -120,11 +152,11 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 				_ = lc.StartLoginInteractive(ctx)
 			}()
 		}
-		m.waitForInitialState(2500 * time.Millisecond)
+		m.waitForInitialState(4000 * time.Millisecond)
 		return m.Status()
 	}
 
-	// If restarting (e.g. user supplied a fresh authKey), close previous instance first.
+	// If restarting (e.g. user supplied a fresh authKey), close previous tsnet instance first.
 	if m.srv != nil {
 		m.stopLocked()
 	}
@@ -136,11 +168,22 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 		return snap
 	}
 
+	if err := m.ensureProxyLocked(); err != nil {
+		m.backendState = "Stopped"
+		m.lastErr = fmt.Sprintf("local proxy start: %v", err)
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return snap
+	}
+
 	m.stateDir = stateDir
 	m.hostname = hostname
 	m.lastErr = ""
 	m.authURL = ""
 	m.loginStarted = false
+	m.keyExpiry = ""
+	m.keyExpiryDisabled = false
+	m.keyExpired = false
 	m.backendState = "Starting"
 
 	srv := &tsnet.Server{
@@ -170,22 +213,9 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 		return snap
 	}
 
-	proxy, err := NewProxyServer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return srv.Dial(ctx, network, addr)
-	})
-	if err != nil {
-		_ = srv.Close()
-		m.backendState = "Stopped"
-		m.lastErr = fmt.Sprintf("local proxy start: %v", err)
-		snap := m.snapshotLocked()
-		m.mu.Unlock()
-		return snap
-	}
-
 	watchCtx, cancelWatch := context.WithCancel(context.Background())
 	m.srv = srv
 	m.lc = lc
-	m.proxy = proxy
 	m.cancelWatch = cancelWatch
 	m.mu.Unlock()
 
@@ -203,7 +233,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 
 	go m.watchBus(watchCtx, srv, lc, authKey != "")
 
-	m.waitForInitialState(2500 * time.Millisecond)
+	m.waitForInitialState(4000 * time.Millisecond)
 	return m.Status()
 }
 
@@ -211,10 +241,10 @@ func (m *Manager) waitForInitialState(timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		m.mu.Lock()
-		done := m.backendState == "Running" || m.authURL != "" || m.lastErr != ""
+		ready := (m.backendState == "Running" && len(m.ips) > 0) || m.keyExpired || m.authURL != "" || m.lastErr != ""
 		ch := m.notifyCh
 		m.mu.Unlock()
-		if done {
+		if ready {
 			return
 		}
 		rem := time.Until(deadline)
@@ -319,7 +349,7 @@ func (m *Manager) watchBus(ctx context.Context, srv *tsnet.Server, lc *local.Cli
 }
 
 func (m *Manager) refreshNodeSnapshot(ctx context.Context, srv *tsnet.Server, lc *local.Client) {
-	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	st, err := lc.Status(sctx)
 	if err != nil || st == nil {
@@ -344,6 +374,14 @@ func (m *Manager) refreshNodeSnapshot(ctx context.Context, srv *tsnet.Server, lc
 			ips = append(ips, ip.String())
 		}
 		m.ips = ips
+		m.keyExpired = st.Self.Expired
+		if st.Self.KeyExpiry != nil && !st.Self.KeyExpiry.IsZero() {
+			m.keyExpiry = st.Self.KeyExpiry.UTC().Format(time.RFC3339)
+			m.keyExpiryDisabled = false
+		} else {
+			m.keyExpiry = ""
+			m.keyExpiryDisabled = true
+		}
 	}
 	peers := make([]PeerInfo, 0, len(st.Peer))
 	for _, p := range st.Peer {
@@ -363,19 +401,41 @@ func (m *Manager) refreshNodeSnapshot(ctx context.Context, srv *tsnet.Server, lc
 	m.signalLocked()
 }
 
-// Status returns the current node and proxy status without blocking.
+// Status returns the current node and proxy status, eagerly refreshing node metadata
+// (IPs and KeyExpiry) once if the node is Running but metadata hasn't landed yet.
 func (m *Manager) Status() StatusSnapshot {
+	m.mu.Lock()
+	srv := m.srv
+	lc := m.lc
+	needRefresh := srv != nil && m.backendState == "Running" && (len(m.ips) == 0 || (m.keyExpiry == "" && !m.keyExpiryDisabled))
+	m.mu.Unlock()
+
+	if needRefresh && lc != nil {
+		m.refreshNodeSnapshot(context.Background(), srv, lc)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.snapshotLocked()
 }
 
-// Stop shuts down tsnet and the local proxy while preserving saved login state.
+// Stop shuts down tsnet while preserving saved login state and keeping the loopback proxy port stable.
 func (m *Manager) Stop() StatusSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
 	return m.snapshotLocked()
+}
+
+// Shutdown permanently closes both tsnet and the local loopback proxy (called on process exit).
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopLocked()
+	if m.proxy != nil {
+		_ = m.proxy.Close()
+		m.proxy = nil
+	}
 }
 
 // Logout logs out the node, shuts down tsnet, and wipes persisted credentials.
@@ -406,10 +466,6 @@ func (m *Manager) stopLocked() {
 		m.cancelWatch()
 		m.cancelWatch = nil
 	}
-	if m.proxy != nil {
-		_ = m.proxy.Close()
-		m.proxy = nil
-	}
 	if m.srv != nil {
 		_ = m.srv.Close()
 		m.srv = nil
@@ -418,14 +474,17 @@ func (m *Manager) stopLocked() {
 	m.backendState = "Stopped"
 	m.authURL = ""
 	m.loginStarted = false
+	m.keyExpiry = ""
+	m.keyExpiryDisabled = false
+	m.keyExpired = false
 	m.ips = []string{}
 	m.peers = []PeerInfo{}
 	m.lastErr = ""
 }
 
 func (m *Manager) snapshotLocked() StatusSnapshot {
-	connected := m.srv != nil && m.backendState == "Running"
-	needsLogin := m.backendState == "NeedsLogin" || (m.authURL != "" && !connected)
+	connected := m.srv != nil && m.backendState == "Running" && len(m.ips) > 0 && !m.keyExpired
+	needsLogin := m.backendState == "NeedsLogin" || m.keyExpired || (m.authURL != "" && !connected)
 	proxyPort := 0
 	if m.proxy != nil {
 		proxyPort = m.proxy.Port()
@@ -435,16 +494,19 @@ func (m *Manager) snapshotLocked() StatusSnapshot {
 	peers := make([]PeerInfo, len(m.peers))
 	copy(peers, m.peers)
 	return StatusSnapshot{
-		Connected:    connected,
-		Running:      m.srv != nil,
-		NeedsLogin:   needsLogin,
-		BackendState: m.backendState,
-		AuthURL:      m.authURL,
-		ProxyPort:    proxyPort,
-		NodeName:     m.nodeName,
-		IPs:          ips,
-		Peers:        peers,
-		Error:        m.lastErr,
+		Connected:         connected,
+		Running:           m.srv != nil,
+		NeedsLogin:        needsLogin,
+		BackendState:      m.backendState,
+		AuthURL:           m.authURL,
+		ProxyPort:         proxyPort,
+		NodeName:          m.nodeName,
+		KeyExpiry:         m.keyExpiry,
+		KeyExpiryDisabled: m.keyExpiryDisabled,
+		KeyExpired:        m.keyExpired,
+		IPs:               ips,
+		Peers:             peers,
+		Error:             m.lastErr,
 	}
 }
 

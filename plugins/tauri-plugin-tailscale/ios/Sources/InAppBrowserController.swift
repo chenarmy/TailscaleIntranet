@@ -9,6 +9,10 @@ import WebKit
 /// embedded Go `tsnet` loopback HTTP CONNECT proxy (`127.0.0.1:<proxyPort>`) using
 /// a dedicated persistent `WKWebsiteDataStore` so cookies/sessions persist and the
 /// main Tauri UI WebView is never affected.
+///
+/// Clears HTTP disk/memory cache (preserving cookies/localStorage) before initial
+/// navigation and displays a loading overlay until fresh content commits, so a
+/// newly connected tunnel never flashes stale cached pages.
 final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private static let intranetStoreUUID = UUID(uuidString: "9D6F2C14-8B4A-4D7E-A9F0-6E4C1B2D8A01")!
 
@@ -17,6 +21,8 @@ final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUI
   private let customTitle: String?
 
   private var webView: WKWebView!
+  private var didInitialCommit = false
+  private var didRetryInitial = false
   private var progressObservation: NSKeyValueObservation?
   private var titleObservation: NSKeyValueObservation?
   private var canGoBackObservation: NSKeyValueObservation?
@@ -28,6 +34,9 @@ final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUI
   private let closeButton = UIButton(type: .system)
   private let titleLabel = UILabel()
   private let progressView = UIProgressView(progressViewStyle: .bar)
+  private let loadingOverlay = UIView()
+  private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+  private let loadingLabel = UILabel()
 
   init(url: URL, proxyPort: Int, title: String?) {
     self.initialURL = url
@@ -65,9 +74,12 @@ final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUI
     progressView.progress = 0
     progressView.isHidden = true
 
+    configureLoadingOverlay()
+
     view.addSubview(toolbar)
     view.addSubview(progressView)
     view.addSubview(webView)
+    view.addSubview(loadingOverlay)
 
     let safe = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
@@ -85,10 +97,68 @@ final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUI
       webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      loadingOverlay.topAnchor.constraint(equalTo: progressView.bottomAnchor),
+      loadingOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      loadingOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      loadingOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
 
     bindObservers()
-    webView.load(URLRequest(url: initialURL))
+    clearHttpCacheAndLoadInitial()
+  }
+
+  private func configureLoadingOverlay() {
+    loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
+    loadingOverlay.backgroundColor = .systemBackground
+
+    loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+    loadingSpinner.startAnimating()
+
+    loadingLabel.translatesAutoresizingMaskIntoConstraints = false
+    loadingLabel.text = "正在加载内网页面…"
+    loadingLabel.font = .systemFont(ofSize: 14, weight: .medium)
+    loadingLabel.textColor = .secondaryLabel
+    loadingLabel.textAlignment = .center
+
+    let stack = UIStackView(arrangedSubviews: [loadingSpinner, loadingLabel])
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 10
+    loadingOverlay.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: loadingOverlay.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: loadingOverlay.centerYAnchor),
+    ])
+  }
+
+  private func hideLoadingOverlay() {
+    guard !loadingOverlay.isHidden else { return }
+    loadingSpinner.stopAnimating()
+    loadingOverlay.isHidden = true
+  }
+
+  private func clearHttpCacheAndLoadInitial() {
+    didInitialCommit = false
+    didRetryInitial = false
+    loadingOverlay.isHidden = false
+    loadingSpinner.startAnimating()
+    loadingLabel.text = "正在加载内网页面…"
+
+    let dataTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+    webView.configuration.websiteDataStore.removeData(ofTypes: dataTypes, modifiedSince: .distantPast) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self = self else { return }
+        let req = URLRequest(
+          url: self.initialURL,
+          cachePolicy: .reloadIgnoringLocalCacheData,
+          timeoutInterval: 30
+        )
+        self.webView.load(req)
+      }
+    }
   }
 
   private func buildWebViewConfiguration() -> WKWebViewConfiguration {
@@ -209,11 +279,52 @@ final class InAppBrowserController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   @objc private func onReload() {
-    webView.reload()
+    webView.reloadFromOrigin()
   }
 
   @objc private func onClose() {
     dismiss(animated: true)
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    didInitialCommit = true
+    hideLoadingOverlay()
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    didInitialCommit = true
+    hideLoadingOverlay()
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    didFailProvisionalNavigation navigation: WKNavigation!,
+    withError error: Error
+  ) {
+    let nsErr = error as NSError
+    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+      return
+    }
+    // Retry once when a freshly established Tailscale tunnel is still completing handshake.
+    if !didInitialCommit && !didRetryInitial {
+      didRetryInitial = true
+      loadingLabel.text = "隧道预热中，正在重试…"
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        guard let self = self else { return }
+        let req = URLRequest(
+          url: self.initialURL,
+          cachePolicy: .reloadIgnoringLocalCacheData,
+          timeoutInterval: 30
+        )
+        self.webView.load(req)
+      }
+      return
+    }
+    hideLoadingOverlay()
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    hideLoadingOverlay()
   }
 
   // Keep target="_blank" links inside the same in-app WebView (never escape to Safari).

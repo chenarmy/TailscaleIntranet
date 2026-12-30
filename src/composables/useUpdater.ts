@@ -44,7 +44,7 @@ export function useUpdater(deps: UpdaterDeps = {}) {
   const onProgressFn = deps.onUpdateProgress ?? onUpdateProgress;
   const openExternalFn = deps.openExternal ?? openExternal;
 
-  const currentVersion = ref("0.2.0");
+  const currentVersion = ref("0.2.1");
   const updateInfo = ref<UpdateInfo | null>(null);
   const checking = ref(false);
   const downloading = ref(false);

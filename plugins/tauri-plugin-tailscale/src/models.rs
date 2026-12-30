@@ -42,6 +42,15 @@ pub struct TailscaleStatus {
     pub mode: String,
     #[serde(default)]
     pub node_name: Option<String>,
+    /// RFC3339 expiration timestamp of the embedded node key (`Self.KeyExpiry`).
+    #[serde(default)]
+    pub key_expiry: Option<String>,
+    /// `true` when key expiry is explicitly disabled for this node in Tailscale admin.
+    #[serde(default)]
+    pub key_expiry_disabled: bool,
+    /// `true` when the node key has already expired and requires re-authentication.
+    #[serde(default)]
+    pub key_expired: bool,
     #[serde(default)]
     pub ips: Vec<String>,
     #[serde(default)]

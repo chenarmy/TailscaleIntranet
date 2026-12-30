@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 
+import { formatKeyExpiry } from "../lib/expiry";
 import type { TailscaleStatus } from "../lib/tauri";
 
 const props = defineProps<{
@@ -28,15 +29,18 @@ const needsLogin = computed(
   () => props.status?.needsLogin === true || props.status?.backendState === "NeedsLogin",
 );
 const busy = computed(() => props.connecting || props.loggingIn);
+const expiryInfo = computed(() => (props.status ? formatKeyExpiry(props.status) : null));
 
 const tone = computed(() => {
   if (!props.status) return "pending";
+  if (props.status.keyExpired) return "danger";
   if (connected.value) return "ok";
   return "warn";
 });
 
 const headline = computed(() => {
   if (!props.status) return props.error ? "内置 Tailscale 未就绪" : "正在检测内置 Tailscale…";
+  if (props.status.keyExpired) return "Tailscale 密钥已过期";
   if (connected.value) return "Tailscale 已连接（内置）";
   if (props.loggingIn) return "正在应用内登录…";
   if (needsLogin.value) return "需要登录 Tailscale";
@@ -46,6 +50,7 @@ const headline = computed(() => {
 const subline = computed(() => {
   const s = props.status;
   if (!s) return "无需安装官方 Tailscale App";
+  if (s.keyExpired) return "请重新应用内登录或粘贴新的 Auth Key";
   if (connected.value) {
     const parts = [
       s.nodeName || platformLabel(s.platform),
@@ -107,8 +112,21 @@ function submitAuthKey() {
       </button>
     </div>
 
+    <div v-if="expiryInfo" class="expiry" :class="`expiry--${expiryInfo.tone}`">
+      <span class="expiry__label">{{ expiryInfo.label }}</span>
+      <span v-if="expiryInfo.detail" class="expiry__detail">{{ expiryInfo.detail }}</span>
+    </div>
+
     <div v-if="status" class="status__actions">
       <template v-if="connected">
+        <button
+          class="btn btn--ghost"
+          type="button"
+          :disabled="busy"
+          @click="showAuthKey = !showAuthKey"
+        >
+          {{ showAuthKey ? "收起 Auth Key" : "更换 Auth Key" }}
+        </button>
         <button
           class="btn btn--ghost"
           type="button"
@@ -166,26 +184,31 @@ function submitAuthKey() {
       </template>
     </div>
 
-    <form v-if="showAuthKey && !connected" class="authkey" @submit.prevent="submitAuthKey">
-      <input
-        v-model="authKeyInput"
-        class="authkey__input"
-        type="password"
-        autocapitalize="off"
-        autocomplete="off"
-        autocorrect="off"
-        spellcheck="false"
-        placeholder="粘贴 tskey-auth-..."
-        :disabled="busy"
-      />
-      <button
-        class="btn btn--primary btn--small"
-        type="submit"
-        :disabled="busy || !authKeyInput.trim()"
-      >
-        连接
-      </button>
-    </form>
+    <div v-if="showAuthKey" class="authkey-wrap">
+      <form class="authkey" @submit.prevent="submitAuthKey">
+        <input
+          v-model="authKeyInput"
+          class="authkey__input"
+          type="password"
+          autocapitalize="off"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="粘贴 tskey-auth-..."
+          :disabled="busy"
+        />
+        <button
+          class="btn btn--primary btn--small"
+          type="submit"
+          :disabled="busy || !authKeyInput.trim()"
+        >
+          {{ connected ? "更换" : "连接" }}
+        </button>
+      </form>
+      <p class="authkey__hint">
+        Auth Key 仅用于首次注册/续签节点；上方展示的倒计时直接读取自 Tailscale 节点密钥真实过期时间（KeyExpiry）。
+      </p>
+    </div>
 
     <p v-if="error" class="status__error">{{ error }}</p>
   </section>
@@ -195,7 +218,7 @@ function submitAuthKey() {
 .status {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 16px;
   border-radius: 18px;
   background: var(--surface-2);
@@ -206,6 +229,9 @@ function submitAuthKey() {
 }
 .status--warn {
   border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+.status--danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 }
 .status__row {
   display: flex;
@@ -245,6 +271,43 @@ function submitAuthKey() {
   background: var(--warn);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 20%, transparent);
 }
+.status--danger .status__dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.expiry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+}
+.expiry--ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface-2));
+}
+.expiry--warn {
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface-2));
+}
+.expiry--danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface-2));
+  color: var(--danger);
+}
+.expiry__label {
+  font-weight: 600;
+}
+.expiry__detail {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
 .pulse {
   animation: pulse 1.2s ease-in-out infinite;
 }
@@ -257,6 +320,11 @@ function submitAuthKey() {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.authkey-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .authkey {
   display: flex;
@@ -280,6 +348,12 @@ function submitAuthKey() {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
   border-color: var(--primary);
+}
+.authkey__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-faint);
 }
 .status__error {
   margin: 0;

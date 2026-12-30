@@ -1,6 +1,6 @@
 [package]
 name = "tailscale-intranet"
-version = "0.2.0"
+version = "0.2.1"
 description = "Silently keeps Tailscale connected and gives one-tap access to the intranet systems behind it"
 authors = ["you"]
 edition = "2024"

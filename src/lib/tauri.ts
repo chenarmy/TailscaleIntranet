@@ -45,6 +45,12 @@ export interface TailscaleStatus {
   platform: "android" | "ios" | "windows" | "linux" | "macos" | string;
   mode?: "embedded" | string;
   nodeName?: string | null;
+  /** 节点密钥过期时间（RFC3339），直接读取自 Tailscale 控制面 `Self.KeyExpiry`。 */
+  keyExpiry?: string | null;
+  /** 是否已在 Tailscale 控制台关闭该节点的密钥过期。 */
+  keyExpiryDisabled?: boolean;
+  /** 节点密钥是否已过期（过期需重新登录或更换 Auth Key）。 */
+  keyExpired?: boolean;
   ips: string[];
   peers: Peer[];
   probe: ProbeResult;
@@ -156,13 +162,13 @@ export function onUpdateProgress(
   return addPluginListener<UpdateProgress>("tailscale", "updateProgress", handler);
 }
 
-/** 读取当前 App 版本号（浏览器预览时回退 `0.2.0`）。 */
+/** 读取当前 App 版本号（浏览器预览时回退 `0.2.1`）。 */
 export async function getAppVersion(): Promise<string> {
-  if (!isTauri()) return "0.2.0";
+  if (!isTauri()) return "0.2.1";
   try {
     return await getVersion();
   } catch {
-    return "0.2.0";
+    return "0.2.1";
   }
 }
 
