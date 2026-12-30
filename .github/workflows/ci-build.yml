@@ -110,10 +110,22 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Install Android NDK (与本地开发环境同一版本)
+        # ubuntu-latest 预装了 Android SDK，但 sdkmanager 不在 PATH 上，需要到 cmdline-tools 里找
         run: |
-          yes | sdkmanager --install "ndk;28.2.13676358" > /dev/null
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            for c in "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+                     "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"; do
+              if [ -x "$c" ]; then SDKMANAGER="$c"; break; fi
+            done
+          fi
+          test -n "$SDKMANAGER" || { echo "sdkmanager not found" >&2; exit 1; }
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --install "ndk;28.2.13676358" > /dev/null
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          ls "$ANDROID_HOME/ndk/"
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
