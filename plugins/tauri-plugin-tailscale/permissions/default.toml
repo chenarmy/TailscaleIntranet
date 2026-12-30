@@ -6,10 +6,9 @@ This permission set configures which Tailscale features are by default exposed.
 
 #### Granted Permissions
 
-It allows probing the tailnet, reading the Tailscale client status,
-silently connecting / disconnecting the VPN where the platform allows it
-(Android and desktop), checking whether the Tailscale app is installed
-and opening it.
+It allows controlling the embedded Tailscale (tsnet) node, reading status,
+resolving intranet hostnames, probing quad100, and opening/closing the
+in-app proxied browser WebView.
 
 """
 permissions = [
@@ -18,6 +17,9 @@ permissions = [
     "allow-resolve-host",
     "allow-connect-vpn",
     "allow-disconnect-vpn",
-    "allow-is-installed",
-    "allow-open-app",
+    "allow-logout-vpn",
+    "allow-open-browser",
+    "allow-close-browser",
+    "allow-check-update",
+    "allow-install-update",
 ]

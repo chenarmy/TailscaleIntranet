@@ -1,123 +1,121 @@
 package com.tailscaleintranet.tailscale
 
 import android.app.Activity
-import android.content.Intent
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
-import android.os.Build
-import android.webkit.WebView
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.util.concurrent.Executors
+
+@InvokeArg
+class OpenBrowserArgs {
+    var url: String = ""
+    var proxyPort: Int = 0
+    var title: String? = null
+}
+
+@InvokeArg
+class CheckUpdateArgs {
+    var proxyPrefix: String? = null
+}
+
+@InvokeArg
+class InstallUpdateArgs {
+    var apkUrl: String = ""
+    var sha256: String? = null
+    var proxyPrefix: String? = null
+}
 
 /**
- * Bridges the app to the official Tailscale Android app (`com.tailscale.ipn`).
+ * Android native layer for `tauri-plugin-tailscale`.
  *
- * Tailscale ships an exported broadcast receiver for automation clients such as
- * Tasker. We reuse it to connect and disconnect silently, without leaving the app:
- *
- * - `com.tailscale.ipn.CONNECT_VPN`
- * - `com.tailscale.ipn.DISCONNECT_VPN`
- *
- * The intents are addressed to the package explicitly, which Android 14+ requires
- * for manifest-registered receivers. Whether the VPN actually comes up is verified
- * separately by the Rust quad100 probe.
+ * - Runs the in-app WebView browser dialog routed through the embedded Go `tsnet`
+ *   local proxy (never launches external Chrome or the official Tailscale app).
+ * - Handles ReadCraft-style serverless GitHub Releases update check & APK download/install.
  */
 @TauriPlugin
 class TailscalePlugin(private val activity: Activity) : Plugin(activity) {
+    private var browserDialog: InAppBrowserDialog? = null
+    private val updater by lazy { AppUpdater(activity.applicationContext) }
+    private val executor = Executors.newSingleThreadExecutor()
 
-    companion object {
-        const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
-        const val ACTION_CONNECT_VPN = "com.tailscale.ipn.CONNECT_VPN"
-        const val ACTION_DISCONNECT_VPN = "com.tailscale.ipn.DISCONNECT_VPN"
-    }
+    @Command
+    fun openBrowser(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenBrowserArgs::class.java)
+        if (args.url.isBlank()) {
+            invoke.reject("url must not be empty")
+            return
+        }
 
-    private fun packageInfo(): PackageInfo? {
-        val pm = activity.packageManager
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(TAILSCALE_PACKAGE, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(TAILSCALE_PACKAGE, 0)
+        activity.runOnUiThread {
+            try {
+                browserDialog?.dismiss()
+                val dialog = InAppBrowserDialog(
+                    activity = activity,
+                    initialUrl = args.url,
+                    proxyPort = args.proxyPort,
+                    customTitle = args.title,
+                )
+                browserDialog = dialog
+                dialog.open()
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("failed to open in-app browser: ${e.message}")
             }
-        } catch (e: PackageManager.NameNotFoundException) {
-            null
-        } catch (e: SecurityException) {
-            null
-        }
-    }
-
-    private fun isPackageInstalled(): Boolean = packageInfo() != null
-
-    private fun sendVpnAction(action: String): Boolean {
-        if (!isPackageInstalled()) {
-            return false
-        }
-        val intent = Intent(action).apply { setPackage(TAILSCALE_PACKAGE) }
-        activity.sendBroadcast(intent)
-        return true
-    }
-
-    private fun rejectNotInstalled(invoke: Invoke) {
-        invoke.reject("Tailscale is not installed on this device", "notInstalled")
-    }
-
-    @Command
-    fun status(invoke: Invoke) {
-        val info = packageInfo()
-        val ret = JSObject()
-        ret.put("installed", info != null)
-        ret.put("canControl", true)
-        ret.put("platform", "android")
-        ret.put("version", info?.versionName ?: "")
-        invoke.resolve(ret)
-    }
-
-    @Command
-    fun isInstalled(invoke: Invoke) {
-        val ret = JSObject()
-        ret.put("installed", isPackageInstalled())
-        invoke.resolve(ret)
-    }
-
-    @Command
-    fun connectVpn(invoke: Invoke) {
-        if (sendVpnAction(ACTION_CONNECT_VPN)) {
-            val ret = JSObject()
-            ret.put("sent", true)
-            invoke.resolve(ret)
-        } else {
-            rejectNotInstalled(invoke)
         }
     }
 
     @Command
-    fun disconnectVpn(invoke: Invoke) {
-        if (sendVpnAction(ACTION_DISCONNECT_VPN)) {
-            val ret = JSObject()
-            ret.put("sent", true)
-            invoke.resolve(ret)
-        } else {
-            rejectNotInstalled(invoke)
+    fun closeBrowser(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                browserDialog?.dismiss()
+                browserDialog = null
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("failed to close in-app browser: ${e.message}")
+            }
         }
     }
 
     @Command
-    fun openApp(invoke: Invoke) {
-        if (!isPackageInstalled()) {
-            rejectNotInstalled(invoke)
+    fun checkUpdate(invoke: Invoke) {
+        val args = runCatching { invoke.parseArgs(CheckUpdateArgs::class.java) }.getOrNull()
+        val proxyPrefix = args?.proxyPrefix.orEmpty()
+        executor.execute {
+            try {
+                val info = updater.checkForUpdate(proxyPrefix)
+                invoke.resolve(info)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "检查更新失败")
+            }
+        }
+    }
+
+    @Command
+    fun installUpdate(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallUpdateArgs::class.java)
+        if (args.apkUrl.isBlank()) {
+            invoke.reject("apkUrl must not be empty")
             return
         }
-        val launch = activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
-        if (launch == null) {
-            invoke.reject("Unable to launch the Tailscale app", "launchFailed")
-            return
+        executor.execute {
+            try {
+                val res = updater.downloadAndInstallApk(
+                    apkUrl = args.apkUrl,
+                    expectedSha256 = args.sha256,
+                    proxyPrefix = args.proxyPrefix.orEmpty(),
+                    onProgress = { pct ->
+                        val payload = JSObject().apply { put("percent", pct) }
+                        trigger("updateProgress", payload)
+                    },
+                )
+                invoke.resolve(res)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "下载更新失败")
+            }
         }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        activity.startActivity(launch)
-        invoke.resolve()
     }
 }

@@ -12,7 +12,10 @@
         { "url": "rdp://*" },
         { "url": "ssh://*" },
         { "url": "smb://*" },
-        { "url": "vnc://*" }
+        { "url": "vnc://*" },
+        { "url": "altstore://*" },
+        { "url": "sidestore://*" },
+        { "url": "apple-magnifier://*" }
       ]
     },
     "tailscale:default",

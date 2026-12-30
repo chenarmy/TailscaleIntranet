@@ -59,6 +59,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
+      - name: Set up Go (for embedded tsnet)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/tauri-plugin-tailscale/tsnet-bridge/go.mod
+          cache-dependency-path: plugins/tauri-plugin-tailscale/tsnet-bridge/go.sum
+
+      - name: Run Go tsnet-bridge tests
+        working-directory: plugins/tauri-plugin-tailscale/tsnet-bridge
+        run: go test -v ./core/...
+
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -98,6 +108,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Set up Go (for embedded tsnet Android c-archive)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/tauri-plugin-tailscale/tsnet-bridge/go.mod
+          cache-dependency-path: plugins/tauri-plugin-tailscale/tsnet-bridge/go.sum
 
       - name: Set up Rust stable with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -142,6 +158,15 @@ jobs:
           else
             echo "args=--target aarch64" >> "$GITHUB_OUTPUT"
             echo "abi=arm64" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build embedded tsnet static library (Android)
+        run: |
+          if [ "${{ steps.abis.outputs.abi }}" = "universal" ]; then
+            bash plugins/tauri-plugin-tailscale/tsnet-bridge/scripts/build-mobile.sh \
+              aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          else
+            bash plugins/tauri-plugin-tailscale/tsnet-bridge/scripts/build-mobile.sh aarch64-linux-android
           fi
 
       - name: Configure release signing (fixed keystore if secrets configured)
@@ -224,6 +249,12 @@ jobs:
           node-version: '20'
           cache: pnpm
 
+      - name: Set up Go (for embedded tsnet iOS c-archive)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/tauri-plugin-tailscale/tsnet-bridge/go.mod
+          cache-dependency-path: plugins/tauri-plugin-tailscale/tsnet-bridge/go.sum
+
       - name: Set up Rust stable with iOS target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -237,14 +268,17 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build embedded tsnet static library (iOS arm64)
+        run: bash plugins/tauri-plugin-tailscale/tsnet-bridge/scripts/build-mobile.sh aarch64-apple-ios
+
       - name: Generate Xcode project (tauri ios init)
         run: pnpm tauri ios init
 
-      - name: Allow querying the Tailscale app (LSApplicationQueriesSchemes)
+      - name: Allow HTTP intranet traffic in in-app WKWebView (NSAppTransportSecurity)
         run: |
           PLIST="$(find src-tauri/gen/apple -maxdepth 2 -name Info.plist | head -n1)"
           test -n "$PLIST"
-          plutil -replace LSApplicationQueriesSchemes -json '["tailscale"]' "$PLIST"
+          plutil -replace NSAppTransportSecurity -json '{"NSAllowsArbitraryLoads":true}' "$PLIST"
 
       - name: Build Unsigned IPA
         run: pnpm tauri ios build --no-sign --ci
@@ -280,6 +314,11 @@ jobs:
     runs-on: ubuntu-latest
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-android-apk.result == 'success'
     steps:
+      - name: Checkout repository for release metadata
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+
       - name: Download Android APK Artifact
         uses: actions/download-artifact@v4
         with:
@@ -293,6 +332,111 @@ jobs:
           name: TailscaleIntranet-iOS-IPA
           path: release-files
 
+      - name: Generate Serverless Update Manifests (version.json & altstore-source.json)
+        run: |
+          python3 - << 'PY'
+          import datetime, hashlib, json, os, subprocess
+
+          os.makedirs("release-files", exist_ok=True)
+          tag = os.environ.get("GITHUB_REF_NAME", "v0.2.0")
+          repo = os.environ.get("GITHUB_REPOSITORY", "chenarmy/TailscaleIntranet")
+          version = tag.lstrip("vV")
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          apk_name = f"TailscaleIntranet-{tag}-android.apk"
+          ipa_name = f"TailscaleIntranet-{tag}-ios-unsigned.ipa"
+          apk_path = os.path.join("release-files", apk_name)
+          ipa_path = os.path.join("release-files", ipa_name)
+
+          def file_info(path):
+              if not os.path.exists(path):
+                  return 0, ""
+              h = hashlib.sha256()
+              size = 0
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+                      size += len(chunk)
+              return size, h.hexdigest()
+
+          apk_size, apk_sha = file_info(apk_path)
+          ipa_size, ipa_sha = file_info(ipa_path)
+
+          notes = ""
+          try:
+              notes = subprocess.check_output(
+                  ["git", "tag", "-l", "--format=%(contents)", tag], text=True
+              ).strip()
+          except Exception:
+              notes = ""
+          if not notes:
+              try:
+                  notes = subprocess.check_output(
+                      ["git", "log", "-1", "--pretty=%s"], text=True
+                  ).strip()
+              except Exception:
+                  notes = f"Tailscale 内网通 {tag} 正式发布"
+
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+          latest_dl = f"https://github.com/{repo}/releases/latest/download"
+          release_page = f"https://github.com/{repo}/releases/tag/{tag}"
+
+          version_manifest = {
+              "version": version,
+              "tag": tag,
+              "publishedAt": now_iso,
+              "releaseNotes": notes,
+              "releasePageUrl": release_page,
+              "android": {
+                  "apkUrl": f"{base_dl}/{apk_name}",
+                  "fileName": apk_name,
+                  "size": apk_size,
+                  "sha256": apk_sha,
+              },
+              "ios": {
+                  "ipaUrl": f"{base_dl}/{ipa_name}",
+                  "fileName": ipa_name,
+                  "size": ipa_size,
+                  "sha256": ipa_sha,
+                  "altStoreSourceUrl": f"{latest_dl}/altstore-source.json",
+              },
+          }
+
+          altstore_source = {
+              "name": "Tailscale 内网通官方源",
+              "subtitle": "全内置 Tailscale (tsnet) + 内置浏览器（无服务器自动更新源）",
+              "description": "Tailscale 内网通 iOS 自签发行源，支持 AltStore / SideStore 一键更新与自动续签。",
+              "website": f"https://github.com/{repo}",
+              "tintColor": "#4F46E5",
+              "apps": [
+                  {
+                      "name": "Tailscale 内网通",
+                      "bundleIdentifier": "com.tailscaleintranet.app",
+                      "developerName": "TailscaleIntranet",
+                      "subtitle": "内置 tsnet 隧道 · 内置浏览器直连内网",
+                      "localizedDescription": "无需安装官方 Tailscale App、不跳转外部浏览器，在自己 App 内完成登录、连接与内网网页访问。",
+                      "tintColor": "#4F46E5",
+                      "versions": [
+                          {
+                              "version": version,
+                              "date": now_iso,
+                              "localizedDescription": notes,
+                              "downloadURL": f"{base_dl}/{ipa_name}",
+                              "size": ipa_size,
+                              "minOSVersion": "17.0",
+                          }
+                      ],
+                  }
+              ],
+          }
+
+          with open("release-files/version.json", "w", encoding="utf-8") as f:
+              json.dump(version_manifest, f, ensure_ascii=False, indent=2)
+          with open("release-files/altstore-source.json", "w", encoding="utf-8") as f:
+              json.dump(altstore_source, f, ensure_ascii=False, indent=2)
+          print("Generated version.json and altstore-source.json successfully.")
+          PY
+
       - name: List Release Assets
         run: ls -lh release-files/
 
@@ -302,10 +446,13 @@ jobs:
           name: "Tailscale 内网通 ${{ github.ref_name }}"
           generate_release_notes: true
           body: |
-            ## 安装说明
-            - **Android**：手机需先安装 [Tailscale](https://tailscale.com/download/android) 并登录一次，之后在 App 里输入内网地址会自动静默连接再打开。
+            ## 安装与无服务器自动更新说明
+            - **全内置架构**：App 已内置用户态 Tailscale（`tsnet`）与内置浏览器 WebView，**无需安装官方 Tailscale App、不跳转第三方浏览器**。首次打开在本 App 内完成一次 Tailscale 登录（支持应用内网页登录或粘贴 Auth Key），之后自动静默连接。
+            - **Android（固定正式签名，支持应用内自动更新）**：
               - `…-android.apk` 为 universal 包；`…-android-arm64.apk` 只支持 64 位 ARM 手机。
-              - 文件名带 `debug` 的是未配置签名 secrets 时的调试包，与正式签名包不能互相覆盖安装。
+              - 已安装 `v0.2.0+` 的设备会在启动时静默检查更新，也可在底部点「检查更新」，应用内下载、校验 SHA-256 并调起系统安装器覆盖升级（可配置 GitHub 加速代理）。
               - 完整性校验见 `SHA256SUMS.txt`。
-            - **iOS（实验性）**：IPA 未签名，可用 AltStore / SideStore / Sideloadly 自签。iOS 不允许 App 控制 VPN，请先在 Tailscale 中开启「按需连接」。
+            - **iOS（需 iOS 17+，无服务器自签更新源）**：
+              - 方式一（推荐）：在 **AltStore / SideStore** 添加静态源 `https://github.com/${{ github.repository }}/releases/latest/download/altstore-source.json` 一键更新与自动续签。
+              - 方式二：下载 `TailscaleIntranet-${{ github.ref_name }}-ios-unsigned.ipa`，使用 **TrollStore / Sideloadly / 全能签** 安装。
           files: release-files/*

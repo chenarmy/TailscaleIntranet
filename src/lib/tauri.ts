@@ -1,7 +1,8 @@
 /**
  * 对 Tauri 命令与插件的类型化封装。UI 层只依赖这里的函数，不直接拼命令名。
  */
-import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
+import { addPluginListener, invoke, type PluginListener } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { load as loadStore, type Store } from "@tauri-apps/plugin-store";
 
@@ -28,18 +29,51 @@ export interface Peer {
 }
 
 export interface TailscaleStatus {
-  /** 隧道是否在线；无法判断时为 null。 */
+  /** 内置隧道是否已连接。 */
   connected: boolean | null;
-  /** 桌面端由 CLI 提供：Running / Stopped / Starting / NeedsLogin… */
+  /** `tsnet` 状态：Running / Stopped / Starting / NeedsLogin… */
   backendState: string | null;
+  /** 是否需要在本 App 内完成首次 Tailscale 登录。 */
+  needsLogin: boolean;
+  /** 应用内网页登录 URL（在内置 WebView 中打开，不跳转外部 App）。 */
+  authUrl?: string | null;
+  /** 内置本地回环代理端口（`127.0.0.1:<port>`）。 */
+  proxyPort?: number | null;
   installed: boolean;
-  /** 当前平台是否允许 App 静默连接 / 断开（Android 与桌面端为 true，iOS 为 false）。 */
+  /** 全平台（iOS / Android / 桌面）均支持在 App 内直接控制内置 Tailscale。 */
   canControl: boolean;
   platform: "android" | "ios" | "windows" | "linux" | "macos" | string;
+  mode?: "embedded" | string;
   nodeName?: string | null;
   ips: string[];
   peers: Peer[];
   probe: ProbeResult;
+  error?: string | null;
+}
+
+/** 与 ReadCraft `version.json` 兼容的无服务器更新信息。 */
+export interface UpdateInfo {
+  currentVersion: string;
+  version: string;
+  tag: string;
+  releaseNotes: string;
+  androidApkUrl: string;
+  androidApkSha256?: string | null;
+  androidApkSize?: number | null;
+  iosIpaUrl: string;
+  altStoreSourceUrl: string;
+  releasePageUrl: string;
+  hasUpdate: boolean;
+}
+
+export interface InstallUpdateResult {
+  started: boolean;
+  needsPermission: boolean;
+  message?: string | null;
+}
+
+export interface UpdateProgress {
+  percent: number;
 }
 
 /** Rust 侧错误序列化后的形状。 */
@@ -47,12 +81,6 @@ export interface PluginError {
   message: string;
   code?: string;
 }
-
-export const TAILSCALE_PLAY_STORE_URL =
-  "https://play.google.com/store/apps/details?id=com.tailscale.ipn";
-export const TAILSCALE_APP_STORE_URL =
-  "https://apps.apple.com/app/tailscale/id1475387142";
-export const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 
 /** 当前是否运行在 Tauri 容器内（直接用浏览器打开 Vite 页面时为 false）。 */
 export function isTauri(): boolean {
@@ -78,20 +106,67 @@ export function resolveHost(host: string, timeoutMs: number): Promise<ResolveRes
   return invoke("plugin:tailscale|resolve_host", { host, timeoutMs });
 }
 
-/** Android：向 Tailscale 发送 CONNECT_VPN 广播；桌面端：执行 `tailscale up`。iOS 会拒绝。 */
-export function connectVpn(): Promise<void> {
-  return invoke("plugin:tailscale|connect_vpn");
+/** 启动内置 Tailscale（tsnet）与本地代理；可选传入 Auth Key 免网页登录。 */
+export function connectVpn(authKey?: string): Promise<TailscaleStatus> {
+  return invoke("plugin:tailscale|connect_vpn", authKey ? { authKey } : {});
 }
 
-export function disconnectVpn(): Promise<void> {
+/** 停止内置 Tailscale（保留已保存的登录凭证，下次可静默重连）。 */
+export function disconnectVpn(): Promise<TailscaleStatus> {
   return invoke("plugin:tailscale|disconnect_vpn");
 }
 
-export function openTailscaleApp(): Promise<void> {
-  return invoke("plugin:tailscale|open_app");
+/** 退出当前内置 Tailscale 账号并清除本地保存的凭证。 */
+export function logoutVpn(): Promise<TailscaleStatus> {
+  return invoke("plugin:tailscale|logout_vpn");
 }
 
-/** 用系统默认应用打开地址：浏览器、远程桌面、SSH 客户端等。 */
+/** 在本 App 内置 WebView 中打开网页，绝不跳转第三方浏览器。 */
+export function openBrowser(url: string, useProxy = true, title?: string): Promise<void> {
+  return invoke("plugin:tailscale|open_browser", { url, useProxy, title });
+}
+
+/** 关闭当前打开的内置浏览器 WebView。 */
+export function closeBrowser(): Promise<void> {
+  return invoke("plugin:tailscale|close_browser");
+}
+
+/** 检查 GitHub Releases 静态 `version.json`（失败时回退 GitHub Releases API）。 */
+export function checkAppUpdate(proxyPrefix?: string): Promise<UpdateInfo> {
+  return invoke("plugin:tailscale|check_update", proxyPrefix ? { proxyPrefix } : {});
+}
+
+/** Android 下载并调起系统安装器（校验 SHA-256、引导未知来源安装权限）。 */
+export function installAppUpdate(
+  apkUrl: string,
+  sha256?: string | null,
+  proxyPrefix?: string,
+): Promise<InstallUpdateResult> {
+  return invoke("plugin:tailscale|install_update", {
+    apkUrl,
+    sha256: sha256 || undefined,
+    proxyPrefix: proxyPrefix || undefined,
+  });
+}
+
+/** 监听 Android APK 下载进度事件（0..100）。 */
+export function onUpdateProgress(
+  handler: (progress: UpdateProgress) => void,
+): Promise<PluginListener> {
+  return addPluginListener<UpdateProgress>("tailscale", "updateProgress", handler);
+}
+
+/** 读取当前 App 版本号（浏览器预览时回退 `0.2.0`）。 */
+export async function getAppVersion(): Promise<string> {
+  if (!isTauri()) return "0.2.0";
+  try {
+    return await getVersion();
+  } catch {
+    return "0.2.0";
+  }
+}
+
+/** 仅用于 rdp:// / ssh:// / smb:// / vnc:// 等非网页协议交给对应客户端。 */
 export function openExternal(url: string): Promise<void> {
   return openUrl(url);
 }

@@ -4,29 +4,33 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AddressBar from "./components/AddressBar.vue";
 import RecentList from "./components/RecentList.vue";
 import StatusBar from "./components/StatusBar.vue";
+import UpdateBanner from "./components/UpdateBanner.vue";
 import { useLauncher } from "./composables/useLauncher";
 import { useTailscale } from "./composables/useTailscale";
+import { useUpdater } from "./composables/useUpdater";
 import { clearRecent, recent, recentPersisted, recentReady, removeRecent } from "./config/recent";
 import { settings } from "./config/settings";
-import { describeError, isTauri, openTailscaleApp } from "./lib/tauri";
+import { isTauri } from "./lib/tauri";
 
 const tailscale = useTailscale();
-const { status, error, checking, connecting } = tailscale;
+const { status, error, checking, connecting, loggingIn } = tailscale;
 const { busy, progress, notice, openAddress } = useLauncher(tailscale);
+const updater = useUpdater();
 
 const address = ref("");
+const showProxy = ref(false);
 
-const autoConnectAvailable = computed(() => status.value?.canControl === true);
+const platform = computed(() => status.value?.platform ?? "desktop");
 
 const subtitle = computed(() => {
   const s = status.value;
-  if (!s) return checking.value ? "正在检测 Tailscale…" : "等待 Tailscale 连接";
-  if (!s.installed) return "未安装 Tailscale";
+  if (!s) return checking.value ? "正在初始化内置 Tailscale…" : "内置 Tailscale + 内置浏览器";
   if (s.connected) {
-    const latency = s.probe.latencyMs !== null ? ` · ${s.probe.latencyMs} ms` : "";
-    return `Tailscale 已连接${latency}`;
+    const ip = s.ips[0] ? ` · ${s.ips[0]}` : "";
+    return `内置 Tailscale 已连接${ip}`;
   }
-  return "Tailscale 未连接";
+  if (s.needsLogin) return "首次使用请先在 App 内登录 Tailscale";
+  return "内置 Tailscale 未连接";
 });
 
 /** 访问地址；成功打开后清空输入框。 */
@@ -34,22 +38,25 @@ async function go(input: string): Promise<void> {
   if (await openAddress(input)) address.value = "";
 }
 
-async function openTailscale(): Promise<void> {
-  try {
-    await openTailscaleApp();
-  } catch (e) {
-    notice.value = { tone: "error", message: describeError(e) };
-  }
+async function startInAppLogin(): Promise<void> {
+  notice.value = null;
+  await tailscale.loginInApp();
+}
+
+async function connectWithKey(authKey: string): Promise<void> {
+  notice.value = null;
+  await tailscale.connect(authKey);
 }
 
 /**
- * 启动与回到前台：刷新隧道状态；若未连接、平台允许静默连接且用户未关闭「自动连接」，
- * 则在后台先把隧道拉起来，这样输入地址时通常已经可以直接打开。
+ * 启动与回到前台：刷新内置隧道状态；若未连接、已登录过且用户未关闭「自动连接」，
+ * 则在后台静默拉起内置 Tailscale（不跳转任何外部 App）。
  */
 async function sync(): Promise<void> {
+  if (!isTauri()) return;
   await tailscale.refresh();
   const s = status.value;
-  if (s && !s.connected && s.installed && s.canControl && settings.autoConnect) {
+  if (s && !s.connected && !s.needsLogin && settings.autoConnect) {
     void tailscale.connect();
   }
 }
@@ -65,6 +72,7 @@ function onVisibility(): void {
 
 onMounted(() => {
   void recentReady.then(sync);
+  updater.autoCheckIfDue();
   document.addEventListener("visibilitychange", onVisibility);
 });
 
@@ -80,11 +88,7 @@ onBeforeUnmount(() => {
         <h1>内网通</h1>
         <p class="app__sub">{{ subtitle }}</p>
       </div>
-      <label
-        v-if="autoConnectAvailable"
-        class="switch"
-        title="打开 App 时若 Tailscale 未连接则自动连接"
-      >
+      <label class="switch" title="打开 App 时自动连接内置 Tailscale">
         <input v-model="settings.autoConnect" type="checkbox" />
         <span class="switch__track"><span class="switch__thumb" /></span>
         <span>自动连接</span>
@@ -92,8 +96,28 @@ onBeforeUnmount(() => {
     </header>
 
     <p v-if="!isTauri()" class="banner banner--info">
-      当前在浏览器中预览。Tailscale 连接与打开地址需要在 App 内运行。
+      当前在浏览器中预览。内置 Tailscale 隧道与内置浏览器需要在 App 内运行。
     </p>
+
+    <UpdateBanner
+      :platform="platform"
+      :current-version="updater.currentVersion.value"
+      :info="updater.updateInfo.value"
+      :checking="updater.checking.value"
+      :downloading="updater.downloading.value"
+      :download-percent="updater.downloadPercent.value"
+      :status-message="updater.statusMessage.value"
+      :error="updater.error.value"
+      :dismissed="updater.dismissed.value"
+      :show-proxy="showProxy"
+      @install-android="updater.installAndroidUpdate()"
+      @open-alt-store="updater.openIosAltStore()"
+      @open-side-store="updater.openIosSideStore()"
+      @open-troll-store="updater.openIosTrollStore()"
+      @copy-source="updater.copyAltStoreSource()"
+      @open-url="updater.openDownloadUrl"
+      @dismiss="updater.dismissed.value = true"
+    />
 
     <AddressBar
       v-model:value="address"
@@ -101,7 +125,7 @@ onBeforeUnmount(() => {
       :progress="progress"
       :notice="notice"
       @submit="go"
-      @open-tailscale="openTailscale"
+      @login="startInAppLogin"
       @dismiss="notice = null"
     />
 
@@ -110,10 +134,13 @@ onBeforeUnmount(() => {
       :error="error"
       :checking="checking"
       :connecting="connecting"
+      :logging-in="loggingIn"
       @refresh="tailscale.refresh()"
       @connect="tailscale.connect()"
+      @connect-with-key="connectWithKey"
+      @login="startInAppLogin"
       @disconnect="tailscale.disconnect()"
-      @open-app="openTailscale"
+      @logout="tailscale.logout()"
     />
 
     <RecentList
@@ -123,6 +150,23 @@ onBeforeUnmount(() => {
       @remove="removeRecent"
       @clear="clearRecent"
     />
+
+    <footer class="app__footer">
+      <span class="app__ver">v{{ updater.currentVersion.value }}</span>
+      <div class="app__footer-actions">
+        <button
+          class="link-btn"
+          type="button"
+          :disabled="updater.checking.value"
+          @click="updater.check({ silent: false })"
+        >
+          {{ updater.checking.value ? "检查中…" : "检查更新" }}
+        </button>
+        <button class="link-btn" type="button" @click="showProxy = !showProxy">
+          {{ showProxy ? "收起代理" : "更新代理" }}
+        </button>
+      </div>
+    </footer>
   </div>
 </template>
 
@@ -201,5 +245,31 @@ onBeforeUnmount(() => {
 .switch input:focus-visible + .switch__track {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
+}
+.app__footer {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.app__footer-actions {
+  display: flex;
+  gap: 12px;
+}
+.link-btn {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

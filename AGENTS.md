@@ -4,10 +4,8 @@
 
 ## 这是什么
 
-Tauri 2 + Vue 3 + TS 的移动 App：输入内网地址 → 自动静默连上 Tailscale → 打开。
-首页只有地址栏和「最近访问」，没有设备清单。关键事实见 `README.md`「静默在各平台的真实含义」：
-Android 通过官方广播 Intent 静默连接，iOS 系统不允许第三方控制 VPN（只能检测 + 引导），
-桌面端走 `tailscale` CLI。
+Tauri 2 + Vue 3 + TS + 内置 Go `tsnet` 的移动 App：全程在本 App 内完成内置 Tailscale 连接与内置浏览器 WebView 打开，不跳转官方 Tailscale App 也不跳转第三方浏览器。
+移动端（Android / iOS 17+）通过 Go `tsnet` 静态库（`libtsnetbridge.a`）+ 本地回环代理驱动原生内置 WebView；桌面端通过纯 Go `tsnet-helper` 子进程 + Tauri 代理窗口运行。
 
 ## 常用命令（Windows / PowerShell）
 

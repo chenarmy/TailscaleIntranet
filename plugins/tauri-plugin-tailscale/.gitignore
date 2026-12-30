@@ -10,3 +10,5 @@
 /android/local.properties
 /ios/.build/
 /ios/.swiftpm/
+/prebuilt/
+/tsnet-bridge/bin/

@@ -18,7 +18,7 @@ android {
     compileSdk = 37
     namespace = "com.tailscaleintranet.app"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "com.tailscaleintranet.app"
         minSdk = 24
         targetSdk = 37

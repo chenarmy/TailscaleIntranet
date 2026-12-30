@@ -21,6 +21,13 @@ let package = Package(
       dependencies: [
         .byName(name: "Tauri")
       ],
-      path: "Sources")
+      path: "Sources",
+      linkerSettings: [
+        .linkedFramework("Network"),
+        .linkedFramework("Security"),
+        .linkedFramework("SystemConfiguration"),
+        .linkedFramework("CoreFoundation"),
+        .linkedLibrary("resolv"),
+      ])
   ]
 )

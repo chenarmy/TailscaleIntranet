@@ -1,37 +1,27 @@
 # 内网通 · tailscale-intranet
 
-一个 **Tauri 2 + Vue 3 + TypeScript** 的移动 App（Android / iOS，桌面端可直接运行用于预览）：
-**在外网输入一个内网地址，App 自动把 Tailscale 隧道静默拉起来，然后打开它。**
+一个 **Tauri 2 + Vue 3 + TypeScript + 内置 Go `tsnet`** 的移动 App（iOS 17+ / Android / 桌面端）：
+**全程在自己 App 内完成：内置用户态 Tailscale 隧道 + 内置浏览器 WebView，不跳转官方 Tailscale，也不跳转外部浏览器。**
 
-> 不需要维护设备清单。首页只有一个地址栏和「最近访问」；
-> 内网地址（`100.x`、`*.ts.net`、`192.168.x` 等）会先自动连接 Tailscale 再交给系统浏览器 / 对应客户端打开。
+> 不需要维护设备清单，也不需要安装官方 Tailscale App。首页只有地址栏和「最近访问」；
+> 首次在本 App 内登录一次 Tailscale（支持应用内网页登录或粘贴 Auth Key），之后自动静默连接并在内置浏览器打开内网网页。
 
-## 「静默」在各平台的真实含义
+## 全内置架构（不跳转外部 App / 浏览器）
 
-这是项目最重要的事实，决定了每个平台能做什么：
-
-| 平台 | 检测隧道 | 静默连接 / 断开 | 实现方式 |
+| 平台 | 内置 Tailscale 隧道 | 内置浏览器路由方式 | 外部依赖 |
 | --- | --- | --- | --- |
-| **Android** | ✅ quad100 DNS 探测 | ✅ **可以** | 向 Tailscale 官方 App 发送它为自动化（Tasker）开放的广播 `com.tailscale.ipn.CONNECT_VPN` / `DISCONNECT_VPN`，不离开应用、无弹窗 |
-| **iOS** | ✅ quad100 DNS 探测 | ❌ **系统不允许** | iOS 的 VPN 配置封装在各 App 的 Network Extension 中，第三方 App 无法控制。等价方案是 Tailscale 自带的 **「按需连接 / Connect on Demand」**：访问 tailnet 地址时自动连接。本 App 负责检测并提示 |
-| Windows / macOS / Linux | ✅ CLI + 探测 | ✅ `tailscale up` / `down` | 自动查找 `tailscale` CLI，可用 `TAILSCALE_BINARY` 覆盖 |
+| **iOS (17+)** | ✅ Go `tsnet` 静态库（`c-archive`）+ 本地回环代理 | `WKWebView` + `WKWebsiteDataStore.proxyConfigurations` | **无**（免官方 Tailscale、免付费 Network Extension 权限） |
+| **Android** | ✅ Go `tsnet` 静态库（`c-archive`）+ 本地回环代理 | 原生 `WebView` + `androidx.webkit.ProxyController`（自动绕过 `tauri.localhost`） | **无**（免官方 Tailscale、免 VpnService 弹窗） |
+| **Windows / macOS / Linux** | ✅ 纯 Go `tsnet-helper` 子进程 + 本地回环代理 | Tauri 2 内置 `WebviewWindow`（`.proxy_url`） | **无** |
 
-**Android 一次性准备**：安装 Tailscale 并登录一次（首次需要点一下系统弹窗授予 VPN 权限）。
-之后 App 就能在后台静默连接。若希望设备开机即连、完全不依赖本 App，可在系统设置里把
-Tailscale 设为「始终开启的 VPN」。
+**首次使用**：在本 App 内点「应用内登录」（在内置 WebView 完成 Tailscale 账号授权，成功后自动关闭登录页）或粘贴 `tskey-auth-...` Auth Key。节点凭证持久化在应用私有目录 `app_data_dir/tsnet`，之后每次启动自动静默连接。
 
-**iOS 一次性准备**：Tailscale → 设置 → 开启「按需连接」。之后访问 `100.x.x.x` 或 `*.ts.net` 会自动拉起隧道。
+### 智能分流代理原理
 
-### 隧道探测原理
-
-Tailscale 在每个节点上都监听 `100.100.100.100:53`（quad100 DNS 解析器），**只有隧道在线时才会应答**。
-插件向它发一个 DNS 查询，收到匹配回复即视为已连接（延迟即往返时间）。这个方法：
-
-- 不需要任何凭证、不调用私有 API，桌面 / Android / iOS 行为一致；
-- 对回复内容不敏感：即使 tailnet 没配上游 DNS 而返回 SERVFAIL，也算「有应答」。
-
-> 注意：`tailscale status --json` 里 `BackendState == "Running"` 只说明本机守护进程在跑，不代表数据面通；
-> 因此桌面端也是「CLI 状态 **且** 探测成功」才判定为已连接。
+内置 `tsnet` 在 `127.0.0.1:<随机端口>` 启动本地 HTTP / HTTPS `CONNECT` 代理：
+- 内网地址（`100.64/10`、私网段、`*.ts.net`、`.local/.lan/.internal`、短主机名，以及 DNS 解析指向内网 IP 的自定义域名如 `xy178.top`、或公网 DNS 无法解析的 Split DNS 域名）通过 `tsnet.Server.Dial` 走 WireGuard 加密隧道，并默认开启 `RouteAll` 支持子网路由；
+- 公网资源（例如页面引用的公网 CDN 脚本、或 Tailscale 登录页）走设备直连网络，无需配置 Exit Node；
+- 仅 `rdp://`、`ssh://`、`smb://`、`vnc://` 等非网页协议交由系统对应客户端 App 打开。
 
 ## 使用方式
 
@@ -132,7 +122,15 @@ pnpm build  # vue-tsc 类型检查 + vite 构建
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-Release 附件：`TailscaleIntranet-<tag>-android.apk`（universal）、`TailscaleIntranet-<tag>-ios-unsigned.ipa`（若成功）、`SHA256SUMS.txt`。
+Release 附件：`TailscaleIntranet-<tag>-android.apk`（universal）、`TailscaleIntranet-<tag>-ios-unsigned.ipa`（若成功）、`SHA256SUMS.txt`、`version.json`、`altstore-source.json`。
+
+## 无服务器自动更新（参照 ReadCraft）
+
+- 每次打 `v*` tag 发布时，CI 自动生成并上传静态清单 `version.json` 与 `altstore-source.json` 到 Release 附件（通过 `releases/latest/download/` 走 CDN，无 API 限流）。
+- App 启动 1.5s 后静默检查更新（每 6 小时最多一次），也支持底部「检查更新」与可选的 GitHub 加速代理（如 `https://ghfast.top/`）。
+- **Android**：应用内下载 APK、校验 SHA-256、引导「允许安装未知来源应用」权限，并通过 `FileProvider` 调起系统安装器无损覆盖更新。
+- **iOS (17+)**：支持 **AltStore / SideStore** 一键添源（`https://github.com/chenarmy/TailscaleIntranet/releases/latest/download/altstore-source.json`）、**TrollStore** 直装与 IPA 自签下载。
+- **桌面端**：优先读 `version.json`（回退 GitHub Latest API），提示并跳转 Release 页面下载。
 
 ## 工作原理
 

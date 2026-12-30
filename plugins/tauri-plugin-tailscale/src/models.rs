@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Another node on the tailnet. Only populated on desktop, where the CLI exposes
-/// `tailscale status --json`; mobile clients have no equivalent public API.
+/// Another node on the tailnet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Peer {
@@ -14,30 +13,44 @@ pub struct Peer {
     pub online: bool,
 }
 
-/// Snapshot of the local Tailscale client.
+/// Snapshot of the embedded Tailscale (`tsnet`) node and local proxy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TailscaleStatus {
-    /// `true` when the tunnel is up. `None` when it could not be determined.
+    /// `true` when the embedded tunnel is connected and ready to proxy traffic.
     pub connected: Option<bool>,
-    /// Raw backend state reported by the CLI (`Running`, `Stopped`, `Starting`,
-    /// `NeedsLogin`...). `None` on mobile.
+    /// Raw backend state reported by `tsnet` (`Running`, `Stopped`, `Starting`,
+    /// `NeedsLogin`...).
     pub backend_state: Option<String>,
-    /// Whether the Tailscale app / CLI is present on this device.
+    /// Whether the embedded Tailscale node requires interactive login / auth key.
+    #[serde(default)]
+    pub needs_login: bool,
+    /// Interactive OAuth login URL to open inside the in-app WebView when `needs_login` is true.
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    /// Loopback TCP port of the embedded HTTP/CONNECT proxy (`127.0.0.1:<port>`).
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
+    /// Always `true` in embedded mode (no external Tailscale app required).
     pub installed: bool,
-    /// Whether this platform lets the app silently connect and disconnect the VPN.
-    /// `true` on Android and desktop, `false` on iOS.
+    /// Always `true` in embedded mode across iOS, Android, and desktop.
     pub can_control: bool,
     /// `android`, `ios`, `windows`, `linux` or `macos`.
     pub platform: String,
+    /// Always `"embedded"`.
+    #[serde(default)]
+    pub mode: String,
     #[serde(default)]
     pub node_name: Option<String>,
     #[serde(default)]
     pub ips: Vec<String>,
     #[serde(default)]
     pub peers: Vec<Peer>,
-    /// Result of the data-plane probe against Tailscale's quad100 resolver.
+    /// Diagnostic probe snapshot (kept for compatibility).
     pub probe: ProbeResult,
+    /// Last error reported by the embedded Tailscale engine, if any.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Result of a DNS round-trip against Tailscale's `100.100.100.100` resolver.
@@ -61,6 +74,15 @@ impl ProbeResult {
             error: Some(error.into()),
         }
     }
+
+    pub fn embedded(connected: bool) -> Self {
+        Self {
+            reachable: connected,
+            latency_ms: None,
+            resolver: "tsnet-embedded".to_string(),
+            error: None,
+        }
+    }
 }
 
 /// Result of resolving a hostname to IP addresses.
@@ -70,4 +92,33 @@ pub struct ResolveResult {
     pub ips: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// Serverless update metadata compatible with ReadCraft's `version.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub version: String,
+    pub tag: String,
+    pub release_notes: String,
+    pub android_apk_url: String,
+    #[serde(default)]
+    pub android_apk_sha256: Option<String>,
+    #[serde(default)]
+    pub android_apk_size: Option<u64>,
+    pub ios_ipa_url: String,
+    pub alt_store_source_url: String,
+    pub release_page_url: String,
+    pub has_update: bool,
+}
+
+/// Result of launching an in-app update download/install flow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallUpdateResult {
+    pub started: bool,
+    pub needs_permission: bool,
+    #[serde(default)]
+    pub message: Option<String>,
 }

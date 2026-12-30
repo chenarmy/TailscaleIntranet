@@ -1,62 +1,61 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 
-import {
-  TAILSCALE_APP_STORE_URL,
-  TAILSCALE_DOWNLOAD_URL,
-  TAILSCALE_PLAY_STORE_URL,
-  openExternal,
-  type TailscaleStatus,
-} from "../lib/tauri";
+import type { TailscaleStatus } from "../lib/tauri";
 
 const props = defineProps<{
   status: TailscaleStatus | null;
   error: string | null;
   checking: boolean;
   connecting: boolean;
+  loggingIn: boolean;
 }>();
 
 const emit = defineEmits<{
   connect: [];
+  connectWithKey: [authKey: string];
+  login: [];
   disconnect: [];
+  logout: [];
   refresh: [];
-  openApp: [];
 }>();
 
-const installed = computed(() => props.status?.installed === true);
+const showAuthKey = ref(false);
+const authKeyInput = ref("");
+
 const connected = computed(() => props.status?.connected === true);
-const canControl = computed(() => props.status?.canControl === true);
-const needsLogin = computed(() => props.status?.backendState === "NeedsLogin");
+const needsLogin = computed(
+  () => props.status?.needsLogin === true || props.status?.backendState === "NeedsLogin",
+);
+const busy = computed(() => props.connecting || props.loggingIn);
 
 const tone = computed(() => {
   if (!props.status) return "pending";
-  if (!installed.value) return "danger";
   if (connected.value) return "ok";
   return "warn";
 });
 
 const headline = computed(() => {
-  if (!props.status) return props.error ? "无法获取 Tailscale 状态" : "正在检测 Tailscale…";
-  if (!installed.value) return "未安装 Tailscale";
-  if (connected.value) return "Tailscale 已连接";
-  if (needsLogin.value) return "Tailscale 需要登录";
-  return "Tailscale 未连接";
+  if (!props.status) return props.error ? "内置 Tailscale 未就绪" : "正在检测内置 Tailscale…";
+  if (connected.value) return "Tailscale 已连接（内置）";
+  if (props.loggingIn) return "正在应用内登录…";
+  if (needsLogin.value) return "需要登录 Tailscale";
+  return "内置 Tailscale 未连接";
 });
 
 const subline = computed(() => {
   const s = props.status;
-  if (!s) return "探测 100.100.100.100";
+  if (!s) return "无需安装官方 Tailscale App";
   if (connected.value) {
     const parts = [
-      s.probe.latencyMs !== null ? `${s.probe.latencyMs} ms` : null,
       s.nodeName || platformLabel(s.platform),
       s.ips[0] ?? null,
+      s.proxyPort ? `本地代理 :${s.proxyPort}` : null,
     ].filter(Boolean);
     return parts.join(" · ");
   }
-  if (!installed.value) return "需要 Tailscale 客户端才能访问内网";
-  if (canControl.value) return "可静默连接，无需离开应用";
-  return "iOS 需在 Tailscale 中开启「按需连接」";
+  if (needsLogin.value) return "首次使用请在本 App 内登录，全程不跳转外部应用";
+  return "点击连接即可在 App 内建立加密隧道";
 });
 
 function platformLabel(p: string): string {
@@ -70,22 +69,19 @@ function platformLabel(p: string): string {
   return map[p] ?? p;
 }
 
-async function openStore() {
-  const platform = props.status?.platform;
-  const url =
-    platform === "ios"
-      ? TAILSCALE_APP_STORE_URL
-      : platform === "android"
-        ? TAILSCALE_PLAY_STORE_URL
-        : TAILSCALE_DOWNLOAD_URL;
-  await openExternal(url);
+function submitAuthKey() {
+  const key = authKeyInput.value.trim();
+  if (!key || busy.value) return;
+  emit("connectWithKey", key);
+  authKeyInput.value = "";
+  showAuthKey.value = false;
 }
 </script>
 
 <template>
   <section class="status" :class="`status--${tone}`">
     <div class="status__row">
-      <span class="status__dot" :class="{ pulse: checking || connecting }" />
+      <span class="status__dot" :class="{ pulse: checking || busy }" />
       <div class="status__text">
         <strong>{{ headline }}</strong>
         <span class="status__sub">{{ subline }}</span>
@@ -112,43 +108,84 @@ async function openStore() {
     </div>
 
     <div v-if="status" class="status__actions">
-      <template v-if="!installed">
-        <button class="btn btn--primary" type="button" @click="openStore">获取 Tailscale</button>
-      </template>
-
-      <template v-else-if="connected">
-        <button class="btn" type="button" @click="emit('openApp')">打开 Tailscale</button>
+      <template v-if="connected">
         <button
-          v-if="canControl"
           class="btn btn--ghost"
           type="button"
-          :disabled="connecting"
+          :disabled="busy"
           @click="emit('disconnect')"
         >
           断开
         </button>
+        <button
+          class="btn btn--ghost"
+          type="button"
+          :disabled="busy"
+          @click="emit('logout')"
+        >
+          退出账号
+        </button>
       </template>
 
-      <template v-else-if="canControl">
+      <template v-else-if="needsLogin">
         <button
           class="btn btn--primary"
           type="button"
-          :disabled="connecting"
-          @click="emit('connect')"
+          :disabled="busy"
+          @click="emit('login')"
         >
-          {{ connecting ? "正在连接…" : needsLogin ? "登录并连接" : "静默连接" }}
+          {{ loggingIn ? "等待登录完成…" : "应用内登录" }}
         </button>
-        <button class="btn" type="button" @click="emit('openApp')">打开 Tailscale</button>
+        <button
+          class="btn"
+          type="button"
+          :disabled="busy"
+          @click="showAuthKey = !showAuthKey"
+        >
+          {{ showAuthKey ? "收起 Auth Key" : "使用 Auth Key" }}
+        </button>
       </template>
 
       <template v-else>
-        <p class="status__hint">
-          iOS 不允许第三方 App 控制 VPN。请在 Tailscale 中开启「按需连接」（Connect on
-          Demand），之后访问内网地址时会自动连接。
-        </p>
-        <button class="btn" type="button" @click="emit('openApp')">打开 Tailscale</button>
+        <button
+          class="btn btn--primary"
+          type="button"
+          :disabled="busy"
+          @click="emit('connect')"
+        >
+          {{ connecting ? "正在连接…" : "立即连接" }}
+        </button>
+        <button
+          class="btn"
+          type="button"
+          :disabled="busy"
+          @click="showAuthKey = !showAuthKey"
+        >
+          {{ showAuthKey ? "收起 Auth Key" : "Auth Key 登录" }}
+        </button>
       </template>
     </div>
+
+    <form v-if="showAuthKey && !connected" class="authkey" @submit.prevent="submitAuthKey">
+      <input
+        v-model="authKeyInput"
+        class="authkey__input"
+        type="password"
+        autocapitalize="off"
+        autocomplete="off"
+        autocorrect="off"
+        spellcheck="false"
+        placeholder="粘贴 tskey-auth-..."
+        :disabled="busy"
+      />
+      <button
+        class="btn btn--primary btn--small"
+        type="submit"
+        :disabled="busy || !authKeyInput.trim()"
+      >
+        连接
+      </button>
+    </form>
 
     <p v-if="error" class="status__error">{{ error }}</p>
   </section>
@@ -169,9 +206,6 @@ async function openStore() {
 }
 .status--warn {
   border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-}
-.status--danger {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 }
 .status__row {
   display: flex;
@@ -211,10 +245,6 @@ async function openStore() {
   background: var(--warn);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 20%, transparent);
 }
-.status--danger .status__dot {
-  background: var(--danger);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 20%, transparent);
-}
 .pulse {
   animation: pulse 1.2s ease-in-out infinite;
 }
@@ -228,12 +258,28 @@ async function openStore() {
   flex-wrap: wrap;
   gap: 8px;
 }
-.status__hint {
-  flex-basis: 100%;
-  margin: 0 0 2px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-muted);
+.authkey {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.authkey__input {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.authkey__input:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  border-color: var(--primary);
 }
 .status__error {
   margin: 0;

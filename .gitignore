@@ -19,6 +19,7 @@ dist-ssr
 *.jks
 *.keystore
 src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/app/src/main/jniLibs/*/libtsnetbridge.so
 release-artifacts/
 
 # Editor directories and files

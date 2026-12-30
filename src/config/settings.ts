@@ -7,6 +7,10 @@ export interface AppSettings {
   autoConnect: boolean;
   /** 访问内网地址时，静默连接后等待隧道建立的最长时间，毫秒。 */
   connectWaitMs: number;
+  /** 可选的 GitHub 加速代理前缀（例如 https://ghfast.top/），仅作用于 github.com 下载地址。 */
+  updateProxyPrefix: string;
+  /** 上次自动检查更新的时间戳（毫秒）。 */
+  lastUpdateCheckAt: number;
 }
 
 const STORAGE_KEY = "tailscale-intranet.settings.v1";
@@ -15,6 +19,8 @@ const DEFAULTS: AppSettings = {
   probeTimeoutMs: 1500,
   autoConnect: true,
   connectWaitMs: 15000,
+  updateProxyPrefix: "",
+  lastUpdateCheckAt: 0,
 };
 
 function load(): AppSettings {

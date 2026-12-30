@@ -3,58 +3,115 @@ import Tauri
 import UIKit
 import WebKit
 
-/// iOS implementation of the Tailscale plugin.
+struct OpenBrowserArgs: Decodable {
+  let url: String
+  let proxyPort: Int?
+  let title: String?
+}
+
+struct CheckUpdateArgs: Decodable {
+  let proxyPrefix: String?
+}
+
+/// iOS native layer for `tauri-plugin-tailscale`.
 ///
-/// iOS keeps VPN configuration inside each app's Network Extension, so third-party
-/// apps cannot connect or disconnect Tailscale programmatically. The equivalent of
-/// "silent auto-connect" on iOS is Tailscale's own **Connect on Demand** setting,
-/// which this plugin can only detect (via the Rust quad100 probe) and guide the
-/// user towards.
+/// - Manages the native in-app `WKWebView` browser modal routed through the embedded
+///   Go `tsnet` local proxy (never launches external Safari or the official Tailscale app).
+/// - Checks GitHub Releases `version.json` (ReadCraft-style) for serverless updates.
 class TailscalePlugin: Plugin {
-  static let appStoreUrl = "https://apps.apple.com/app/tailscale/id1475387142"
+  private weak var browserController: InAppBrowserController?
 
-  private func isInstalled() -> Bool {
-    guard let url = URL(string: "tailscale://") else { return false }
-    return UIApplication.shared.canOpenURL(url)
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let keyWindow = scenes
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow } ?? scenes.first?.windows.first
+
+    var top = keyWindow?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
   }
 
-  @objc func status(_ invoke: Invoke) {
+  @objc func openBrowser(_ invoke: Invoke) {
+    let args: OpenBrowserArgs
+    do {
+      args = try invoke.parseArgs(OpenBrowserArgs.self)
+    } catch {
+      invoke.reject("invalid openBrowser arguments: \(error.localizedDescription)")
+      return
+    }
+
+    guard let targetURL = URL(string: args.url) else {
+      invoke.reject("invalid URL: \(args.url)")
+      return
+    }
+    let proxyPort = args.proxyPort ?? 0
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+
+      let presentFresh = {
+        guard let presenter = self.topViewController() else {
+          invoke.reject("unable to find active iOS view controller")
+          return
+        }
+        let vc = InAppBrowserController(url: targetURL, proxyPort: proxyPort, title: args.title)
+        self.browserController = vc
+        presenter.present(vc, animated: true) {
+          invoke.resolve()
+        }
+      }
+
+      if let existing = self.browserController, existing.presentingViewController != nil {
+        existing.dismiss(animated: false) {
+          self.browserController = nil
+          presentFresh()
+        }
+      } else {
+        presentFresh()
+      }
+    }
+  }
+
+  @objc func closeBrowser(_ invoke: Invoke) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.resolve()
+        return
+      }
+      if let existing = self.browserController, existing.presentingViewController != nil {
+        existing.dismiss(animated: true) {
+          self.browserController = nil
+          invoke.resolve()
+        }
+      } else {
+        self.browserController = nil
+        invoke.resolve()
+      }
+    }
+  }
+
+  @objc func checkUpdate(_ invoke: Invoke) {
+    let args = try? invoke.parseArgs(CheckUpdateArgs.self)
+    let proxyPrefix = args?.proxyPrefix ?? ""
+    AppUpdater.checkForUpdate(proxyPrefix: proxyPrefix) { result in
+      switch result {
+      case .success(let info):
+        invoke.resolve(info)
+      case .failure(let err):
+        invoke.reject(err.localizedDescription)
+      }
+    }
+  }
+
+  @objc func installUpdate(_ invoke: Invoke) {
     invoke.resolve([
-      "installed": isInstalled(),
-      "canControl": false,
-      "platform": "ios",
-      "version": "",
+      "started": false,
+      "needsPermission": false,
+      "message": "iOS 请使用 AltStore / SideStore 一键添源、TrollStore 安装或下载 IPA 自签更新",
     ])
-  }
-
-  @objc func isInstalled(_ invoke: Invoke) {
-    invoke.resolve(["installed": isInstalled()])
-  }
-
-  @objc func connectVpn(_ invoke: Invoke) {
-    invoke.reject(
-      "iOS does not allow apps to control the Tailscale VPN. Enable \"Connect on Demand\" in the Tailscale app instead.",
-      code: "unsupported")
-  }
-
-  @objc func disconnectVpn(_ invoke: Invoke) {
-    invoke.reject(
-      "iOS does not allow apps to control the Tailscale VPN.",
-      code: "unsupported")
-  }
-
-  @objc func openApp(_ invoke: Invoke) {
-    if let url = URL(string: "tailscale://"), UIApplication.shared.canOpenURL(url) {
-      UIApplication.shared.open(url)
-      invoke.resolve()
-      return
-    }
-    guard let url = URL(string: Self.appStoreUrl) else {
-      invoke.reject("Unable to build the Tailscale App Store URL", code: "launchFailed")
-      return
-    }
-    UIApplication.shared.open(url)
-    invoke.resolve()
   }
 }
 

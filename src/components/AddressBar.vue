@@ -14,7 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   "update:value": [value: string];
   submit: [input: string];
-  openTailscale: [];
+  login: [];
   dismiss: [];
 }>();
 
@@ -66,7 +66,7 @@ function submit() {
       </button>
     </div>
     <p class="launcher__hint">
-      不带 http(s):// 时按 http 打开；内网 IP、*.ts.net 及解析到内网的域名都会先自动连接 Tailscale。
+      不带 http(s):// 时按 http 打开；所有网页均在本 App 内置浏览器打开，内网地址自动走内置 Tailscale。
     </p>
 
     <p v-if="progress" class="launcher__progress" role="status">
@@ -81,12 +81,12 @@ function submit() {
     >
       <span>{{ notice.message }}</span>
       <button
-        v-if="notice.openTailscale"
-        class="btn btn--small"
+        v-if="notice.needsLogin"
+        class="btn btn--small btn--primary"
         type="button"
-        @click="emit('openTailscale')"
+        @click="emit('login')"
       >
-        打开 Tailscale
+        应用内登录
       </button>
       <button class="launcher__dismiss" type="button" aria-label="关闭提示" @click="emit('dismiss')">
         ✕

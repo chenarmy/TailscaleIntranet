@@ -1,12 +1,9 @@
-//! Control and probe the Tailscale client from Tauri.
+//! Embedded Tailscale (`tsnet`) + in-app proxied WebView plugin for Tauri 2.
 //!
-//! - **Android**: silently connect / disconnect through the official
-//!   `com.tailscale.ipn.CONNECT_VPN` / `DISCONNECT_VPN` broadcast intents.
-//! - **desktop**: drives the `tailscale` CLI (`status --json`, `up`, `down`).
-//! - **iOS**: status probing and opening the Tailscale app only; iOS does not let
-//!   third-party apps control the VPN (use Tailscale's "Connect on Demand").
-//! - **all platforms**: [`probe`] performs a DNS round-trip against Tailscale's
-//!   quad100 resolver, which only answers while the tunnel is up.
+//! Runs a userspace Tailscale node inside our own app process (zero external
+//! Tailscale app required, zero iOS Network Extension entitlement required) and
+//! exposes a native in-app WebView browser routed through the embedded local
+//! loopback HTTP/CONNECT proxy so users never leave the app.
 
 use std::time::Duration;
 
@@ -18,6 +15,7 @@ use tauri::{
 mod commands;
 #[cfg(desktop)]
 mod desktop;
+mod embedded;
 mod error;
 #[cfg(mobile)]
 mod mobile;
@@ -61,8 +59,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::resolve_host,
             commands::connect_vpn,
             commands::disconnect_vpn,
-            commands::is_installed,
-            commands::open_app,
+            commands::logout_vpn,
+            commands::open_browser,
+            commands::close_browser,
+            commands::check_update,
+            commands::install_update,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

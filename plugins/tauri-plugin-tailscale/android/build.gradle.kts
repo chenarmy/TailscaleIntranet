@@ -27,4 +27,5 @@ kotlin {
 
 dependencies {
     implementation(project(":tauri-android"))
+    implementation("androidx.webkit:webkit:1.14.0")
 }
