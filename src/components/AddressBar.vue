@@ -66,8 +66,7 @@ function submit() {
       </button>
     </div>
     <p class="launcher__hint">
-      不带 http(s):// 时按 http 打开；内网地址（100.x、*.ts.net、192.168.x
-      等）会先自动连接 Tailscale。
+      不带 http(s):// 时按 http 打开；内网 IP、*.ts.net 及解析到内网的域名都会先自动连接 Tailscale。
     </p>
 
     <p v-if="progress" class="launcher__progress" role="status">

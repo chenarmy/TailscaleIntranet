@@ -1,10 +1,12 @@
 use std::{
     io,
-    net::UdpSocket,
+    net::{IpAddr, ToSocketAddrs, UdpSocket},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::models::ProbeResult;
+use crate::models::{ProbeResult, ResolveResult};
 
 /// Tailscale's "quad100" DNS resolver. It only answers while the local node is
 /// connected, which makes a successful round-trip a reliable, authorization-free
@@ -89,6 +91,51 @@ fn build_query(id: u16, name: &str) -> Vec<u8> {
     pkt
 }
 
+/// Resolves a hostname to IP addresses using the system resolver, bounded by `timeout`.
+pub fn resolve_host(host: &str, timeout: Duration) -> ResolveResult {
+    let host = host.trim();
+    if host.is_empty() {
+        return ResolveResult {
+            ips: Vec::new(),
+            error: Some("empty host".into()),
+        };
+    }
+
+    let host_owned = host.to_string();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let res = (host_owned.as_str(), 0u16).to_socket_addrs().map(|addrs| {
+            let mut ips = Vec::new();
+            for addr in addrs {
+                let ip = match addr.ip() {
+                    IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                        Some(v4) => v4.to_string(),
+                        None => v6.to_string(),
+                    },
+                    IpAddr::V4(v4) => v4.to_string(),
+                };
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+            ips
+        });
+        let _ = tx.send(res);
+    });
+
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(ips)) => ResolveResult { ips, error: None },
+        Ok(Err(e)) => ResolveResult {
+            ips: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => ResolveResult {
+            ips: Vec::new(),
+            error: Some("DNS resolution timed out".into()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +158,24 @@ mod tests {
         assert!(r.error.is_some());
     }
 
+    #[test]
+    fn resolve_host_returns_ip_for_literal() {
+        let r = resolve_host("100.93.224.118", Duration::from_secs(1));
+        assert_eq!(r.ips, vec!["100.93.224.118"]);
+        assert!(r.error.is_none());
+    }
+
+    #[test]
+    fn resolve_host_handles_empty_and_invalid() {
+        let empty = resolve_host("   ", Duration::from_secs(1));
+        assert!(empty.ips.is_empty());
+        assert!(empty.error.is_some());
+
+        let invalid = resolve_host("nonexistent.invalid", Duration::from_secs(2));
+        assert!(invalid.ips.is_empty());
+        assert!(invalid.error.is_some());
+    }
+
     /// Exercises the real resolver on a machine that is connected to a tailnet.
     /// Run explicitly with: `cargo test live_quad100 -- --ignored --nocapture`
     #[test]
@@ -119,5 +184,19 @@ mod tests {
         let r = probe_quad100(QUAD100, Duration::from_millis(1500));
         eprintln!("quad100 -> {r:?}");
         assert!(r.reachable, "quad100 did not answer: {:?}", r.error);
+    }
+
+    /// Resolves xy178.top via system DNS and checks it maps to the expected Tailscale IP.
+    #[test]
+    #[ignore = "requires network DNS"]
+    fn live_resolve_xy178_top() {
+        let r = resolve_host("xy178.top", Duration::from_secs(3));
+        eprintln!("xy178.top -> {r:?}");
+        assert!(
+            r.ips.iter().any(|ip| ip == "100.93.224.118"),
+            "expected 100.93.224.118 in {:?} (error: {:?})",
+            r.ips,
+            r.error
+        );
     }
 }

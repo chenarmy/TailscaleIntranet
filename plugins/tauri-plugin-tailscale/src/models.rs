@@ -62,3 +62,12 @@ impl ProbeResult {
         }
     }
 }
+
+/// Result of resolving a hostname to IP addresses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveResult {
+    pub ips: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}

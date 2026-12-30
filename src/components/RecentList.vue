@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onBeforeUnmount, ref } from "vue";
 
 import { displayUrl } from "../lib/address";
 import { SCHEME_LABELS, type NativeScheme, type RecentAddress } from "../types";
@@ -29,6 +29,8 @@ function onClear() {
   confirmingClear.value = false;
   emit("clear");
 }
+
+onBeforeUnmount(() => window.clearTimeout(confirmTimer));
 
 const rtf = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
 const MINUTE = 60_000;

@@ -3,6 +3,7 @@ import { computed } from "vue";
 
 import {
   TAILSCALE_APP_STORE_URL,
+  TAILSCALE_DOWNLOAD_URL,
   TAILSCALE_PLAY_STORE_URL,
   openExternal,
   type TailscaleStatus,
@@ -70,8 +71,13 @@ function platformLabel(p: string): string {
 }
 
 async function openStore() {
+  const platform = props.status?.platform;
   const url =
-    props.status?.platform === "ios" ? TAILSCALE_APP_STORE_URL : TAILSCALE_PLAY_STORE_URL;
+    platform === "ios"
+      ? TAILSCALE_APP_STORE_URL
+      : platform === "android"
+        ? TAILSCALE_PLAY_STORE_URL
+        : TAILSCALE_DOWNLOAD_URL;
   await openExternal(url);
 }
 </script>

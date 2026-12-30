@@ -1,6 +1,7 @@
 const COMMANDS: &[&str] = &[
     "status",
     "probe",
+    "resolve_host",
     "connect_vpn",
     "disconnect_vpn",
     "is_installed",

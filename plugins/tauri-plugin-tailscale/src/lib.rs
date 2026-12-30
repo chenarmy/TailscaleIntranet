@@ -58,6 +58,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             commands::status,
             commands::probe,
+            commands::resolve_host,
             commands::connect_vpn,
             commands::disconnect_vpn,
             commands::is_installed,

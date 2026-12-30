@@ -104,6 +104,29 @@ function inCidr(octets: number[], base: readonly number[], bits: number): boolea
   return ((toInt(octets) & mask) >>> 0) === ((toInt(base) & mask) >>> 0);
 }
 
+/** 判断主机是否是 IPv4 或 IPv6 字面量。 */
+export function isIpLiteral(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return IPV4.test(h) || h.includes(":");
+}
+
+/**
+ * 判断主机是否需要额外通过 DNS 解析确认它是不是内网地址：
+ * 非 localhost、非 IP 字面量、且未命中词法规则的多级域名（如 `xy178.top`）。
+ */
+export function needsDnsIntranetCheck(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  if (!h || h === "localhost" || h.endsWith(".localhost") || isIpLiteral(h) || isTailscaleAddress(h)) {
+    return false;
+  }
+  return true;
+}
+
+/** 解析出的 IP 列表中是否包含 Tailscale 或私网地址。 */
+export function hasIntranetIp(ips: readonly string[]): boolean {
+  return ips.some((ip) => isTailscaleAddress(ip));
+}
+
 /** 列表里展示用：`http://` 省略（`https://` 保留以示区分），去掉末尾斜杠。 */
 export function displayUrl(url: string): string {
   return url.replace(/^http:\/\//i, "").replace(/\/$/, "");

@@ -51,6 +51,7 @@ Tailscale 在每个节点上都监听 `100.100.100.100:53`（quad100 DNS 解析�
 | 常见私网段 `10/8`、`172.16/12`、`192.168/16`（子网路由后面的设备） | `192.168.0.106` |
 | IPv6 ULA `fc00::/7`、链路本地 `fe80::/10` | `fd7a:115c:a1e0::1` |
 | 内网域名后缀 `.local`、`.lan`、`.internal` | `printer.local` |
+| 解析到 Tailscale / 私网 IP 的自定义域名，或公网 DNS 无法解析的 Split DNS 域名 | `xy178.top`（A 记录指向 `100.x.x.x`） |
 
 要访问 **Tailscale 子网路由** 后面的设备（例如树莓派所在的 `192.168.0.x`），需要在 Tailscale App 里
 打开「使用 Tailscale 子网 / Use Tailscale subnets」。

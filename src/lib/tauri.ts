@@ -14,6 +14,11 @@ export interface ProbeResult {
   error?: string | null;
 }
 
+export interface ResolveResult {
+  ips: string[];
+  error?: string | null;
+}
+
 export interface Peer {
   name: string;
   dnsName: string;
@@ -47,6 +52,7 @@ export const TAILSCALE_PLAY_STORE_URL =
   "https://play.google.com/store/apps/details?id=com.tailscale.ipn";
 export const TAILSCALE_APP_STORE_URL =
   "https://apps.apple.com/app/tailscale/id1475387142";
+export const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 
 /** 当前是否运行在 Tauri 容器内（直接用浏览器打开 Vite 页面时为 false）。 */
 export function isTauri(): boolean {
@@ -65,6 +71,11 @@ export function describeError(e: unknown): string {
 
 export function getTailscaleStatus(timeoutMs: number): Promise<TailscaleStatus> {
   return invoke("plugin:tailscale|status", { timeoutMs });
+}
+
+/** 使用系统 DNS 解析主机名，返回 IP 列表与可选错误信息。 */
+export function resolveHost(host: string, timeoutMs: number): Promise<ResolveResult> {
+  return invoke("plugin:tailscale|resolve_host", { host, timeoutMs });
 }
 
 /** Android：向 Tailscale 发送 CONNECT_VPN 广播；桌面端：执行 `tailscale up`。iOS 会拒绝。 */

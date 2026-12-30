@@ -15,6 +15,7 @@ and opening it.
 permissions = [
     "allow-status",
     "allow-probe",
+    "allow-resolve-host",
     "allow-connect-vpn",
     "allow-disconnect-vpn",
     "allow-is-installed",

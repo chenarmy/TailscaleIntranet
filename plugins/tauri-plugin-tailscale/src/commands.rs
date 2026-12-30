@@ -1,6 +1,9 @@
 use tauri::{AppHandle, Runtime, async_runtime::spawn_blocking};
 
-use crate::{Error, ProbeResult, Result, TailscaleExt, TailscaleStatus, probe, timeout_from_ms};
+use crate::{
+    Error, ProbeResult, ResolveResult, Result, TailscaleExt, TailscaleStatus, probe,
+    timeout_from_ms,
+};
 
 /// `spawn_blocking` tasks cannot fail unless they panic or the runtime shuts down;
 /// surface that as an error instead of unwrapping.
@@ -30,6 +33,15 @@ pub async fn probe(timeout_ms: Option<u64>, resolver: Option<String>) -> Result<
     let timeout = timeout_from_ms(timeout_ms);
     let resolver = resolver.unwrap_or_else(|| probe::QUAD100.to_string());
     spawn_blocking(move || probe::probe_quad100(&resolver, timeout))
+        .await
+        .map_err(join_error)
+}
+
+/// Resolves a hostname to IP addresses using the system resolver, bounded by `timeoutMs`.
+#[tauri::command]
+pub async fn resolve_host(host: String, timeout_ms: Option<u64>) -> Result<ResolveResult> {
+    let timeout = timeout_from_ms(timeout_ms);
+    spawn_blocking(move || probe::resolve_host(&host, timeout))
         .await
         .map_err(join_error)
 }

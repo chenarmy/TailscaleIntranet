@@ -1,8 +1,15 @@
 import { ref, type Ref } from "vue";
 
-import { pushRecent } from "../config/recent";
-import { parseAddress } from "../lib/address";
-import { describeError, openExternal, type TailscaleStatus } from "../lib/tauri";
+import { pushRecent as defaultPushRecent } from "../config/recent";
+import { settings } from "../config/settings";
+import { hasIntranetIp, needsDnsIntranetCheck, parseAddress } from "../lib/address";
+import {
+  describeError,
+  isTauri as defaultIsTauri,
+  openExternal as defaultOpenExternal,
+  resolveHost as defaultResolveHost,
+  type TailscaleStatus,
+} from "../lib/tauri";
 
 /** 访问过程中给用户看的提示。 */
 export interface LaunchNotice {
@@ -12,18 +19,33 @@ export interface LaunchNotice {
   openTailscale?: boolean;
 }
 
+export interface LauncherDeps {
+  isTauri?: () => boolean;
+  resolveHost?: typeof defaultResolveHost;
+  openExternal?: typeof defaultOpenExternal;
+  pushRecent?: typeof defaultPushRecent;
+}
+
 /**
  * 「输入地址 → 自动连接 → 打开」的核心流程。
  *
- * 内网地址：先刷新隧道状态，未连接则静默连接并等待建立，再交给系统打开；
- * 公网地址直接打开。打开成功后记入最近访问。
+ * 内网地址（以及 DNS 解析到内网 IP / 公网解析失败的域名）：先刷新隧道状态，
+ * 未连接则静默连接并等待建立，再交给系统打开；公网地址直接打开。打开成功后记入最近访问。
  */
-export function useLauncher(tailscale: {
-  status: Ref<TailscaleStatus | null>;
-  error: Ref<string | null>;
-  refresh: () => Promise<void>;
-  connect: () => Promise<boolean>;
-}) {
+export function useLauncher(
+  tailscale: {
+    status: Ref<TailscaleStatus | null>;
+    error: Ref<string | null>;
+    refresh: () => Promise<void>;
+    connect: () => Promise<boolean>;
+  },
+  deps: LauncherDeps = {},
+) {
+  const isTauriFn = deps.isTauri ?? defaultIsTauri;
+  const resolveHostFn = deps.resolveHost ?? defaultResolveHost;
+  const openExternalFn = deps.openExternal ?? defaultOpenExternal;
+  const pushRecentFn = deps.pushRecent ?? defaultPushRecent;
+
   const busy = ref(false);
   const progress = ref<string | null>(null);
   const notice = ref<LaunchNotice | null>(null);
@@ -37,15 +59,28 @@ export function useLauncher(tailscale: {
     notice.value = null;
     busy.value = true;
     try {
-      if (parsed.intranet) {
+      let needsTunnel = parsed.intranet;
+      if (!needsTunnel && isTauriFn() && needsDnsIntranetCheck(parsed.host)) {
+        progress.value = "正在解析地址…";
+        try {
+          const resolved = await resolveHostFn(parsed.host, settings.probeTimeoutMs);
+          needsTunnel = resolved.ips.length === 0 || hasIntranetIp(resolved.ips);
+        } catch {
+          needsTunnel = false;
+        } finally {
+          progress.value = null;
+        }
+      }
+
+      if (needsTunnel) {
         const gate = await ensureTunnel();
         if (gate !== true) {
           notice.value = gate;
           return false;
         }
       }
-      await openExternal(parsed.url);
-      pushRecent(parsed.url);
+      await openExternalFn(parsed.url);
+      pushRecentFn(parsed.url);
       return true;
     } catch (e) {
       notice.value = { tone: "error", message: `无法打开 ${parsed.url}：${describeError(e)}` };
