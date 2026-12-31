@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -140,6 +141,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 	// If already running with no new authKey, return current status (or re-trigger login URL if needed).
 	if m.srv != nil && authKey == "" {
 		needTrigger := m.backendState == "NeedsLogin" && m.authURL == "" && !m.loginStarted
+		srv := m.srv
 		lc := m.lc
 		if needTrigger {
 			m.loginStarted = true
@@ -147,6 +149,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 		m.mu.Unlock()
 		if needTrigger && lc != nil {
 			go func() {
+				defer m.recoverGoroutine(srv, "start login")
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				_ = lc.StartLoginInteractive(ctx)
@@ -167,6 +170,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 		m.mu.Unlock()
 		return snap
 	}
+	prepareProcessDirs(stateDir)
 
 	if err := m.ensureProxyLocked(); err != nil {
 		m.backendState = "Stopped"
@@ -195,7 +199,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 		UserLogf:  func(string, ...any) {},
 	}
 
-	if err := srv.Start(); err != nil {
+	if err := startServerSafe(srv); err != nil {
 		m.backendState = "Stopped"
 		m.lastErr = fmt.Sprintf("tsnet start: %v", err)
 		snap := m.snapshotLocked()
@@ -221,6 +225,7 @@ func (m *Manager) Start(req StartRequest) StatusSnapshot {
 
 	// Enable subnet routes (RouteAll) so LAN devices behind Tailscale subnet routers work.
 	go func() {
+		defer m.recoverGoroutine(srv, "edit prefs")
 		ctx, cancel := context.WithTimeout(watchCtx, 10*time.Second)
 		defer cancel()
 		_, _ = lc.EditPrefs(ctx, &ipn.MaskedPrefs{
@@ -265,7 +270,58 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
+func prepareProcessDirs(stateDir string) {
+	logsDir := filepath.Join(stateDir, "logs")
+	cacheDir := filepath.Join(stateDir, "cache")
+	configDir := filepath.Join(stateDir, "config")
+	tmpDir := filepath.Join(stateDir, "tmp")
+
+	for _, dir := range []string{logsDir, cacheDir, configDir, tmpDir} {
+		_ = os.MkdirAll(dir, 0o700)
+	}
+
+	// Tailscale's logpolicy.LogsDir panics with "no safe place found to store log state"
+	// on Android when TS_LOGS_DIR, HOME/XDG_CACHE_HOME, and TMPDIR are unset or unwritable.
+	_ = os.Setenv("TS_LOGS_DIR", logsDir)
+
+	envDirs := []struct {
+		key string
+		val string
+	}{
+		{"HOME", stateDir},
+		{"XDG_CACHE_HOME", cacheDir},
+		{"XDG_CONFIG_HOME", configDir},
+		{"TMPDIR", tmpDir},
+	}
+	for _, entry := range envDirs {
+		if runtime.GOOS == "android" || os.Getenv(entry.key) == "" {
+			_ = os.Setenv(entry.key, entry.val)
+		}
+	}
+}
+
+func startServerSafe(srv *tsnet.Server) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return srv.Start()
+}
+
+func (m *Manager) recoverGoroutine(srv *tsnet.Server, label string) {
+	if r := recover(); r != nil {
+		m.mu.Lock()
+		if srv == nil || m.srv == srv {
+			m.lastErr = fmt.Sprintf("%s panic: %v", label, r)
+			m.signalLocked()
+		}
+		m.mu.Unlock()
+	}
+}
+
 func (m *Manager) watchBus(ctx context.Context, srv *tsnet.Server, lc *local.Client, hasAuthKey bool) {
+	defer m.recoverGoroutine(srv, "watch ipn bus")
 	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap)
 	if err != nil {
 		m.mu.Lock()
@@ -329,6 +385,7 @@ func (m *Manager) watchBus(ctx context.Context, srv *tsnet.Server, lc *local.Cli
 
 		if triggerLogin {
 			go func() {
+				defer m.recoverGoroutine(srv, "start login")
 				lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				defer cancel()
 				if err := lc.StartLoginInteractive(lctx); err != nil && !errors.Is(err, context.Canceled) {

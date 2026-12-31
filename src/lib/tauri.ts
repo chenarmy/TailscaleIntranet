@@ -162,13 +162,13 @@ export function onUpdateProgress(
   return addPluginListener<UpdateProgress>("tailscale", "updateProgress", handler);
 }
 
-/** 读取当前 App 版本号（浏览器预览时回退 `0.2.2`）。 */
+/** 读取当前 App 版本号（浏览器预览时回退 `0.2.3`）。 */
 export async function getAppVersion(): Promise<string> {
-  if (!isTauri()) return "0.2.2";
+  if (!isTauri()) return "0.2.3";
   try {
     return await getVersion();
   } catch {
-    return "0.2.2";
+    return "0.2.3";
   }
 }
 

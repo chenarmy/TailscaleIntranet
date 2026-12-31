@@ -48,7 +48,7 @@ foreach ($Target in $Targets) {
         $env:GOARCH = $Cfg.Arch
         if ($Cfg.Arm) { $env:GOARM = $Cfg.Arm } else { Remove-Item Env:GOARM -ErrorAction SilentlyContinue }
         $env:CC = $Cc
-        $env:CGO_LDFLAGS = "-Wl,-soname,libtsnetbridge.so"
+        $env:CGO_LDFLAGS = "-Wl,-soname,libtsnetbridge.so -Wl,-z,max-page-size=16384"
         go build -buildmode=c-shared -trimpath -ldflags="-s -w" -tags $GoTags -o $OutFile ./capi
         if ($LASTEXITCODE -ne 0) { throw "go build failed for $Target" }
     }

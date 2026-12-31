@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"tailscale.com/tsnet"
@@ -74,5 +76,37 @@ func TestProxyPortStableAcrossStopCycles(t *testing.T) {
 	m.mu.Unlock()
 	if secondPort != firstPort {
 		t.Fatalf("expected proxy port %d == %d after restart", secondPort, firstPort)
+	}
+}
+
+func TestPrepareProcessDirsSetsWritableLogAndTempDirs(t *testing.T) {
+	stateDir := t.TempDir()
+	for _, key := range []string{"TS_LOGS_DIR", "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR"} {
+		t.Setenv(key, "")
+	}
+
+	prepareProcessDirs(stateDir)
+
+	want := map[string]string{
+		"TS_LOGS_DIR":     filepath.Join(stateDir, "logs"),
+		"HOME":            stateDir,
+		"XDG_CACHE_HOME":  filepath.Join(stateDir, "cache"),
+		"XDG_CONFIG_HOME": filepath.Join(stateDir, "config"),
+		"TMPDIR":          filepath.Join(stateDir, "tmp"),
+	}
+	for _, sub := range []string{"logs", "cache", "config", "tmp"} {
+		p := filepath.Join(stateDir, sub)
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("expected subdir %s to exist: %v", p, err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("expected %s to be a directory", p)
+		}
+	}
+	for key, expected := range want {
+		if got := os.Getenv(key); got != expected {
+			t.Fatalf("expected %s=%q, got %q", key, expected, got)
+		}
 	}
 }

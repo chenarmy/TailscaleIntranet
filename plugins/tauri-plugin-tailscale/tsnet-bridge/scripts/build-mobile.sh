@@ -63,11 +63,11 @@ build_android() {
     cd "$BRIDGE_DIR"
     if [ -n "$goarm" ]; then
       CGO_ENABLED=1 GOOS=android GOARCH="$goarch" GOARM="$goarm" CC="$cc" \
-        CGO_LDFLAGS="-Wl,-soname,libtsnetbridge.so" \
+        CGO_LDFLAGS="-Wl,-soname,libtsnetbridge.so -Wl,-z,max-page-size=16384" \
         go build -buildmode=c-shared -trimpath -ldflags="-s -w" -tags "$GO_TAGS" -o "$out_file" ./capi
     else
       CGO_ENABLED=1 GOOS=android GOARCH="$goarch" CC="$cc" \
-        CGO_LDFLAGS="-Wl,-soname,libtsnetbridge.so" \
+        CGO_LDFLAGS="-Wl,-soname,libtsnetbridge.so -Wl,-z,max-page-size=16384" \
         go build -buildmode=c-shared -trimpath -ldflags="-s -w" -tags "$GO_TAGS" -o "$out_file" ./capi
     fi
   )
