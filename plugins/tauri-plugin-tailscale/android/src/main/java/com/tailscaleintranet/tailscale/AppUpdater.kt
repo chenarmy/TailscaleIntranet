@@ -91,67 +91,73 @@ class AppUpdater(private val context: Context) {
         proxyPrefix: String,
         onProgress: (Int) -> Unit,
     ): JSObject {
-        val finalUrl = applyProxyPrefix(apkUrl, proxyPrefix)
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val tmpFile = File(updatesDir, "TailscaleIntranet-update.apk.tmp")
         val targetFile = File(updatesDir, "TailscaleIntranet-update.apk")
-        if (tmpFile.exists()) tmpFile.delete()
+        val wantSha = expectedSha256?.trim()?.lowercase().orEmpty()
 
-        val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 120_000
-            setRequestProperty("User-Agent", "TailscaleIntranet-Android/${currentVersionName()}")
-        }
+        // Reuse an already-downloaded verified APK (e.g. when returning from install permission settings).
+        val reuseCached = wantSha.isNotEmpty() &&
+            targetFile.isFile &&
+            runCatching { sha256File(targetFile) }.getOrNull() == wantSha
 
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                error("下载更新包失败 (HTTP $code)")
-            }
-            val total = conn.contentLengthLong
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloaded = 0L
-            var lastPct = -1
+        if (!reuseCached) {
+            val finalUrl = applyProxyPrefix(apkUrl, proxyPrefix)
+            if (tmpFile.exists()) tmpFile.delete()
 
-            conn.inputStream.use { input ->
-                FileOutputStream(tmpFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        digest.update(buf, 0, n)
-                        downloaded += n
-                        if (total > 0) {
-                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 99)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct)
+            val conn = openConnectionFollowRedirects(
+                url = finalUrl,
+                connectTimeoutMs = 20_000,
+                readTimeoutMs = 120_000,
+            )
+
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error("下载更新包失败 (HTTP $code)")
+                }
+                val total = conn.contentLengthLong
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                var lastPct = -1
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            if (total > 0) {
+                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 99)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
                             }
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
+
+                if (wantSha.isNotEmpty()) {
+                    val gotSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (gotSha != wantSha) {
+                        tmpFile.delete()
+                        error("安装包校验失败（SHA-256 不匹配），请重试")
+                    }
+                }
+            } finally {
+                conn.disconnect()
             }
 
-            val wantSha = expectedSha256?.trim()?.lowercase().orEmpty()
-            if (wantSha.isNotEmpty()) {
-                val gotSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (gotSha != wantSha) {
-                    tmpFile.delete()
-                    error("安装包校验失败（SHA-256 不匹配），请重试")
-                }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
             }
-        } finally {
-            conn.disconnect()
-        }
-
-        if (targetFile.exists()) targetFile.delete()
-        if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
         }
         onProgress(100)
 
@@ -187,15 +193,62 @@ class AppUpdater(private val context: Context) {
         return result
     }
 
-    private fun fetchText(url: String, localVer: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 25_000
-            setRequestProperty("User-Agent", "TailscaleIntranet-Android/$localVer")
-            setRequestProperty("Accept", "application/json")
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
         }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun openConnectionFollowRedirects(
+        url: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        accept: String? = null,
+    ): HttpURLConnection {
+        var currentUrl = url
+        val userAgent = "TailscaleIntranet-Android/${currentVersionName()}"
+        repeat(5) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                // Handle redirects manually so cross-scheme (http -> https) redirects work.
+                instanceFollowRedirects = false
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("User-Agent", userAgent)
+                if (accept != null) setRequestProperty("Accept", accept)
+            }
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 ||
+                code == 308
+            ) {
+                val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                conn.disconnect()
+                if (location.isEmpty()) error("重定向响应缺少 Location")
+                currentUrl = URL(URL(currentUrl), location).toString()
+            } else {
+                return conn
+            }
+        }
+        error("重定向次数过多")
+    }
+
+    private fun fetchText(url: String, @Suppress("UNUSED_PARAMETER") localVer: String): String {
+        val conn = openConnectionFollowRedirects(
+            url = url,
+            connectTimeoutMs = 20_000,
+            readTimeoutMs = 25_000,
+            accept = "application/json",
+        )
         return try {
             val code = conn.responseCode
             if (code !in 200..299) error("检查更新失败 (HTTP $code)")

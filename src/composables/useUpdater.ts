@@ -44,7 +44,7 @@ export function useUpdater(deps: UpdaterDeps = {}) {
   const onProgressFn = deps.onUpdateProgress ?? onUpdateProgress;
   const openExternalFn = deps.openExternal ?? openExternal;
 
-  const currentVersion = ref("0.2.1");
+  const currentVersion = ref("0.2.2");
   const updateInfo = ref<UpdateInfo | null>(null);
   const checking = ref(false);
   const downloading = ref(false);
@@ -102,9 +102,10 @@ export function useUpdater(deps: UpdaterDeps = {}) {
 
     let listener: { unregister: () => Promise<void> } | null = null;
     try {
+      // Progress listener failure must never block downloading or installing the APK.
       listener = await onProgressFn((p) => {
         downloadPercent.value = Math.max(0, Math.min(100, p.percent));
-      });
+      }).catch(() => null);
       const res = await installUpdateFn(
         info.androidApkUrl,
         info.androidApkSha256 ?? undefined,

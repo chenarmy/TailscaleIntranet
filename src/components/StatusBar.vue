@@ -43,6 +43,7 @@ const headline = computed(() => {
   if (props.status.keyExpired) return "Tailscale 密钥已过期";
   if (connected.value) return "Tailscale 已连接（内置）";
   if (props.loggingIn) return "正在应用内登录…";
+  if (props.connecting) return "正在连接内置 Tailscale…";
   if (needsLogin.value) return "需要登录 Tailscale";
   return "内置 Tailscale 未连接";
 });

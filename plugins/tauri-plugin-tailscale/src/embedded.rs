@@ -112,7 +112,6 @@ mod imp {
     use std::{
         ffi::{CStr, CString, c_char},
         path::Path,
-        sync::Mutex,
     };
 
     use super::{BridgeSnapshot, StartPayload, platform_name};
@@ -126,15 +125,11 @@ mod imp {
         fn tsnet_free(ptr: *mut c_char);
     }
 
-    pub struct EmbeddedTsnet {
-        lock: Mutex<()>,
-    }
+    pub struct EmbeddedTsnet;
 
     impl EmbeddedTsnet {
         pub fn new() -> Self {
-            Self {
-                lock: Mutex::new(()),
-            }
+            Self
         }
 
         fn parse_ptr(ptr: *mut c_char) -> Result<TailscaleStatus> {
@@ -157,7 +152,6 @@ mod imp {
             hostname: &str,
             auth_key: Option<&str>,
         ) -> Result<TailscaleStatus> {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let payload = StartPayload {
                 state_dir: &state_dir.to_string_lossy(),
                 hostname,
@@ -172,19 +166,16 @@ mod imp {
         }
 
         pub fn status(&self) -> Result<TailscaleStatus> {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let ptr = unsafe { tsnet_status() };
             Self::parse_ptr(ptr)
         }
 
         pub fn stop(&self) -> Result<TailscaleStatus> {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let ptr = unsafe { tsnet_stop() };
             Self::parse_ptr(ptr)
         }
 
         pub fn logout(&self) -> Result<TailscaleStatus> {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let ptr = unsafe { tsnet_logout() };
             Self::parse_ptr(ptr)
         }

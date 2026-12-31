@@ -84,6 +84,9 @@ export function useTailscale(deps: TailscaleDeps = {}) {
         applyStatus(initial);
         if (initial.connected) return true;
         if (initial.needsLogin && !authKey) return false;
+        if (initial.backendState === "Stopped" || Boolean(initial.error)) {
+          return false;
+        }
 
         const deadline = Date.now() + settings.connectWaitMs;
         let first = true;
@@ -93,6 +96,9 @@ export function useTailscale(deps: TailscaleDeps = {}) {
           await refresh();
           if (status.value?.connected) return true;
           if (status.value?.needsLogin && !authKey) return false;
+          if (status.value?.backendState === "Stopped" || Boolean(status.value?.error)) {
+            return false;
+          }
         }
         return false;
       } catch (e) {

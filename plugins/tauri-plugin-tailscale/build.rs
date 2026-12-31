@@ -11,6 +11,10 @@ const COMMANDS: &[&str] = &[
     "close_browser",
     "check_update",
     "install_update",
+    // Built-in Tauri mobile Plugin.kt / Plugin.swift event listener commands invoked by
+    // addPluginListener / PluginListener.unregister() and forwarded via lowerCamelCase.
+    "register_listener",
+    "remove_listener",
 ];
 
 fn main() {

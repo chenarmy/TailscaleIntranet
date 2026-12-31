@@ -19,6 +19,7 @@ const updater = useUpdater();
 
 const address = ref("");
 const showProxy = ref(false);
+const userDisconnected = ref(false);
 
 const platform = computed(() => status.value?.platform ?? "desktop");
 
@@ -35,28 +36,55 @@ const subtitle = computed(() => {
 
 /** 访问地址；成功打开后清空输入框。 */
 async function go(input: string): Promise<void> {
+  userDisconnected.value = false;
   if (await openAddress(input)) address.value = "";
 }
 
 async function startInAppLogin(): Promise<void> {
+  userDisconnected.value = false;
   notice.value = null;
   await tailscale.loginInApp();
 }
 
+async function connectManual(): Promise<void> {
+  userDisconnected.value = false;
+  await tailscale.connect();
+}
+
 async function connectWithKey(authKey: string): Promise<void> {
+  userDisconnected.value = false;
   notice.value = null;
   await tailscale.connect(authKey);
 }
 
+async function disconnectManual(): Promise<void> {
+  userDisconnected.value = true;
+  await tailscale.disconnect();
+}
+
+async function logoutManual(): Promise<void> {
+  userDisconnected.value = true;
+  await tailscale.logout();
+}
+
 /**
- * 启动与回到前台：刷新内置隧道状态；若未连接、已登录过且用户未关闭「自动连接」，
+ * 启动与回到前台：刷新内置隧道状态；若未连接、已登录过、无启动错误、未手动断开且用户未关闭「自动连接」，
  * 则在后台静默拉起内置 Tailscale（不跳转任何外部 App）。
  */
 async function sync(): Promise<void> {
   if (!isTauri()) return;
   await tailscale.refresh();
   const s = status.value;
-  if (s && !s.connected && !s.needsLogin && settings.autoConnect) {
+  if (
+    s &&
+    !s.connected &&
+    !s.needsLogin &&
+    !s.error &&
+    !connecting.value &&
+    !loggingIn.value &&
+    !userDisconnected.value &&
+    settings.autoConnect
+  ) {
     void tailscale.connect();
   }
 }
@@ -136,11 +164,11 @@ onBeforeUnmount(() => {
       :connecting="connecting"
       :logging-in="loggingIn"
       @refresh="tailscale.refresh()"
-      @connect="tailscale.connect()"
+      @connect="connectManual"
       @connect-with-key="connectWithKey"
       @login="startInAppLogin"
-      @disconnect="tailscale.disconnect()"
-      @logout="tailscale.logout()"
+      @disconnect="disconnectManual"
+      @logout="logoutManual"
     />
 
     <RecentList

@@ -22,4 +22,6 @@ permissions = [
     "allow-close-browser",
     "allow-check-update",
     "allow-install-update",
+    "allow-register-listener",
+    "allow-remove-listener",
 ]
