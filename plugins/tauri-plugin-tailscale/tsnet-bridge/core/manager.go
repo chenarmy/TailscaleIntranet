@@ -322,7 +322,7 @@ func (m *Manager) recoverGoroutine(srv *tsnet.Server, label string) {
 
 func (m *Manager) watchBus(ctx context.Context, srv *tsnet.Server, lc *local.Client, hasAuthKey bool) {
 	defer m.recoverGoroutine(srv, "watch ipn bus")
-	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap)
+	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus|ipn.NotifyPeerChanges)
 	if err != nil {
 		m.mu.Lock()
 		if m.srv == srv && ctx.Err() == nil {
@@ -378,7 +378,7 @@ func (m *Manager) watchBus(ctx context.Context, srv *tsnet.Server, lc *local.Cli
 			m.lastErr = *n.ErrMessage
 			m.signalLocked()
 		}
-		if n.NetMap != nil {
+		if n.InitialStatus != nil || n.SelfChange != nil || len(n.PeersChanged) > 0 || len(n.PeersRemoved) > 0 {
 			refreshPeers = true
 		}
 		m.mu.Unlock()

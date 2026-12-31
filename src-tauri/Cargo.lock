@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "tailscale-intranet"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "tauri",
  "tauri-build",
